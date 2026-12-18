@@ -148,8 +148,8 @@ function Room({ sessionId, token, info }: { sessionId: string; token: string; in
         </div>
       )}
 
-      <div className="mt-6 grid flex-1 gap-6 lg:grid-cols-[1.25fr_1fr]">
-        <section className="card flex min-h-[340px] flex-col p-5 sm:p-7" aria-label="Interviewer">
+      <div className="mt-6 grid flex-1 gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+        <section className="card flex min-h-[340px] min-w-0 flex-col p-5 sm:p-7" aria-label="Interviewer">
           <div className="flex items-baseline justify-between gap-4">
             <SpeakerState speaker={connecting ? "thinking" : iv.speaker} connecting={connecting} muted={iv.muted} />
             <Progress index={topicIdx} count={topicCount} name={iv.live?.topic_name ?? null} wrapping={iv.live?.wrapping_up} />
@@ -313,21 +313,24 @@ function VoiceLine({
 function LastLine({ captions }: { captions: Caption[] }) {
   const last = [...captions].reverse().find((c) => c.role === "interviewer");
   return (
-    <p className="mt-6 min-h-[3.2em] max-w-[60ch] text-[18px] leading-[1.45] sm:text-[20px]" aria-live="polite">
+    <p className="mt-6 min-h-[3.2em] max-w-[60ch] text-[18px] leading-[1.45] [overflow-wrap:anywhere] sm:text-[20px]" aria-live="polite">
       {last ? last.text : <span className="text-faint">The interviewer will speak first.</span>}
     </p>
   );
 }
 
 function Transcript({ captions }: { captions: Caption[] }) {
-  const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+    // Scroll only the transcript box. scrollIntoView would also move the page itself,
+    // sideways too when a line is wide.
+    const el = box.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [captions]);
   return (
-    <section className="card flex max-h-[70dvh] min-h-[260px] flex-col" aria-label="Live transcript">
+    <section className="card flex max-h-[70dvh] min-h-[260px] min-w-0 flex-col" aria-label="Live transcript">
       <h2 className="rule-b px-5 py-3.5 text-[14px] font-medium">Live transcript</h2>
-      <div className="flex-1 overflow-y-auto px-5 py-4">
+      <div ref={box} className="flex-1 overflow-y-auto overflow-x-hidden px-5 py-4">
         {captions.length === 0 ? (
           <p className="text-[14px] text-faint">What you and the interviewer say will appear here.</p>
         ) : (
@@ -338,12 +341,11 @@ function Transcript({ captions }: { captions: Caption[] }) {
                   {c.role === "interviewer" ? "Interviewer" : "You"}
                   {c.interrupted ? " · interrupted" : ""}
                 </p>
-                <p className={`mt-0.5 text-[14px] leading-[1.55] ${c.role === "interviewer" ? "text-muted" : ""}`}>{c.text}</p>
+                <p className={`mt-0.5 text-[14px] leading-[1.55] [overflow-wrap:anywhere] ${c.role === "interviewer" ? "text-muted" : ""}`}>{c.text}</p>
               </li>
             ))}
           </ol>
         )}
-        <div ref={end} />
       </div>
     </section>
   );

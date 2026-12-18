@@ -405,7 +405,7 @@ function TranscriptView({
                     {t.role === "candidate" ? "Candidate" : "Interviewer"}
                     {t.interrupted && " · cut off"}
                   </span>
-                  <p className={`text-[14px] leading-[1.6] ${t.role === "interviewer" ? "text-muted" : ""}`}>
+                  <p className={`min-w-0 text-[14px] leading-[1.6] [overflow-wrap:anywhere] ${t.role === "interviewer" ? "text-muted" : ""}`}>
                     <span className="text-[12px] text-faint sm:hidden">{t.role === "candidate" ? "Candidate: " : "Interviewer: "}</span>
                     {t.text}
                     {evidenceTurns.has(t.idx) && <span className="ml-2 inline-block h-2 w-2 rounded-full bg-[var(--accent)] align-middle" title="Cited as evidence" />}
