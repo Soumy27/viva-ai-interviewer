@@ -110,7 +110,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  top: calc(var(--at) - 1.22em);
+  top: calc(var(--at) - 1.33em);
   margin: 0;
   font-size: clamp(64px, 10.5vw, 168px);
   font-weight: 600;
@@ -125,14 +125,14 @@
   /* the clip is in the hero's box: stretch the headline's box to it */
   top: 0;
   bottom: 0;
-  padding-top: calc(var(--at) - 1.22em);
+  padding-top: calc(var(--at) - 1.33em);
 }
 .wl-under {
   color: var(--water-ink);
   clip-path: inset(var(--seam) 0 0 0);
   top: 0;
   bottom: 0;
-  padding-top: calc(var(--at) - 1.22em);
+  padding-top: calc(var(--at) - 1.33em);
 }
 .wl-line {
   display: block;
