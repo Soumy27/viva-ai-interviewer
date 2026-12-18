@@ -1,0 +1,25 @@
+# Render blueprint for the voice + API backend. Frontend deploys to Vercel (see README).
+services:
+  - type: web
+    name: viva-api
+    runtime: python
+    rootDir: backend
+    plan: starter            # free works for a demo but sleeps; WebSockets need the instance awake
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws-ping-interval 20 --ws-ping-timeout 30
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.1
+      - key: GNANI_API_KEY
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: GROQ_API_KEY       # optional, free: backup LLM when Gemini is busy
+        sync: false
+      - key: DATABASE_URL       # Neon connection string
+        sync: false
+      - key: RECRUITER_KEY
+        generateValue: true
+      - key: CORS_ORIGINS       # your Vercel URL, comma-separated if several
+        sync: false

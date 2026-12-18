@@ -1,0 +1,412 @@
+@import "tailwindcss";
+
+/*
+  Palette 2: Navy #0F1B3D · White #FFFFFF · Hot pink #FF3D8B.
+  Navy is the ink and the app's chrome, white the paper, hot pink the one loud accent:
+  the primary moment, live voice, the verified quote and focus. Pink never carries small text
+  on white (3.3:1); --accent-text (#C8135F, 5.6:1) does that job. Navy text sits on pink fills (5.1:1).
+*/
+:root {
+  --navy: #0f1b3d;
+  --navy-2: #1c2c5c;
+  --navy-3: #0a1430;
+  --pink: #ff3d8b;
+  --pink-tint: #ffe3ee;
+  --ice: #e6e9f2;
+
+  --ground: #f4f5f9;
+  --surface: #ffffff;
+  --raised: #eef0f6;
+  --border: #dde1ec;
+  --rule: #e8ebf2;
+  --control: #c5cbdb;
+  --ink: #0f1b3d;
+  --muted: #46506b;
+  --faint: #5f6884;
+  --accent: #ff3d8b;
+  --accent-text: #c8135f;
+  --accent-tint: #ffe3ee;
+  --on-accent: #0f1b3d;
+  --secondary: #e6e9f2;
+  --secondary-hover: #d9deea;
+  --primary: #0f1b3d;
+  --primary-hover: #1c2c5c;
+  --on-primary: #ffffff;
+  --good: #0f7a55;
+  --good-tint: #dff4ea;
+  --bad: #b4232f;
+  --bad-tint: #fde6e8;
+  --warn: #875700;
+  --warn-tint: #fdf1d8;
+  --sand: #c5cbdb;
+  /* chrome: the sidebar and the candidate's room are navy in both themes */
+  --chrome: #0f1b3d;
+  --chrome-ink: #ffffff;
+  --chrome-muted: #b7bfd6;
+  --chrome-hover: #1c2c5c;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #0f1b3d;
+    --surface: #16244d;
+    --raised: #1b2b58;
+    --border: #2a3b70;
+    --rule: #213263;
+    --control: #3a4d86;
+    --ink: #ffffff;
+    --muted: #c3cae0;
+    --faint: #a3acc8;
+    --accent: #ff3d8b;
+    --accent-text: #ff7aae;
+    --accent-tint: #4a1d40;
+    --on-accent: #0f1b3d;
+    --secondary: #22336a;
+    --secondary-hover: #2b3e7a;
+    --primary: #ff3d8b;
+    --primary-hover: #ff5c9e;
+    --on-primary: #0f1b3d;
+    --good: #6fd6a6;
+    --good-tint: #163b3a;
+    --bad: #ff8f97;
+    --bad-tint: #44203a;
+    --warn: #ffc864;
+    --warn-tint: #3a3122;
+    --sand: #3a4d86;
+    --chrome: #0a1430;
+    --chrome-hover: #16244d;
+    color-scheme: dark;
+  }
+}
+
+/* A subtree that is always navy: the candidate's room. */
+.theme-navy {
+  --ground: #0f1b3d;
+  --surface: #16244d;
+  --raised: #1b2b58;
+  --border: #2a3b70;
+  --rule: #213263;
+  --control: #3a4d86;
+  --ink: #ffffff;
+  --muted: #c3cae0;
+  --faint: #a3acc8;
+  --accent-text: #ff7aae;
+  --accent-tint: #4a1d40;
+  --secondary: #22336a;
+  --secondary-hover: #2b3e7a;
+  --primary: #ff3d8b;
+  --primary-hover: #ff5c9e;
+  --on-primary: #0f1b3d;
+  --good: #6fd6a6;
+  --good-tint: #163b3a;
+  --bad: #ff8f97;
+  --bad-tint: #44203a;
+  --warn: #ffc864;
+  --warn-tint: #3a3122;
+  color-scheme: dark;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+@theme inline {
+  --color-ground: var(--ground);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-border: var(--border);
+  --color-rule: var(--rule);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --font-sans: var(--font-hanken), Inter, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-x: hidden;
+}
+
+::selection {
+  background: var(--pink);
+  color: var(--navy);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+a.link {
+  color: var(--accent-text);
+  text-underline-offset: 3px;
+}
+a.link:hover {
+  text-decoration: underline;
+}
+
+/* ---------- surfaces ---------- */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.rule-b {
+  border-bottom: 1px solid var(--rule);
+}
+.rule-t {
+  border-top: 1px solid var(--rule);
+}
+
+/* ---------- controls ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-weight: 500;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 120ms ease, color 140ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-primary {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+.btn-hot {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.btn-hot:hover:not(:disabled) {
+  background: #ff5c9e;
+}
+.btn-secondary {
+  background: var(--secondary);
+  color: var(--ink);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--secondary-hover);
+}
+.btn-ghost {
+  background: transparent;
+  color: var(--muted);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--secondary);
+  color: var(--ink);
+}
+.btn-primary:focus-visible,
+.btn-hot:focus-visible {
+  outline-color: var(--ink);
+}
+.btn-lg {
+  height: 44px;
+  padding: 0 20px;
+  font-size: 15px;
+}
+
+.field {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--control);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  transition: border-color 140ms ease;
+}
+.field:hover {
+  border-color: var(--faint);
+}
+.field:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  border-color: var(--accent);
+}
+textarea.field {
+  resize: vertical;
+  line-height: 1.5;
+}
+.label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  margin-bottom: 6px;
+}
+.hint {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+/* ---------- pills ---------- */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--secondary);
+  color: var(--muted);
+}
+.pill-good {
+  background: var(--good-tint);
+  color: var(--good);
+}
+.pill-bad {
+  background: var(--bad-tint);
+  color: var(--bad);
+}
+.pill-warn {
+  background: var(--warn-tint);
+  color: var(--warn);
+}
+.pill-accent {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
+
+/* ---------- tabs ---------- */
+.tab {
+  position: relative;
+  padding: 10px 2px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.tab[aria-selected="true"] {
+  color: var(--ink);
+}
+.tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--accent);
+}
+
+/* ---------- motion ---------- */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.rise {
+  animation: rise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes skeleton {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.skeleton {
+  background: var(--rule);
+  border-radius: 6px;
+  animation: skeleton 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* ---------- chrome: the navy sidebar ---------- */
+.chrome {
+  background: var(--chrome);
+  color: var(--chrome-ink);
+  --ink: #ffffff;
+  --accent: #ff3d8b;
+}
+.chrome-k {
+  color: var(--chrome-muted);
+}
+.chrome-link {
+  position: relative;
+  color: var(--chrome-muted);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.chrome-link:hover {
+  background: var(--chrome-hover);
+  color: #fff;
+}
+.chrome-link[aria-current="page"] {
+  background: var(--chrome-hover);
+  color: #fff;
+}
+.chrome-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--pink);
+}
+.chrome-btn {
+  border-radius: 6px;
+  color: #fff;
+  font-weight: 500;
+  background: var(--chrome-hover);
+}
+.chrome-btn:active {
+  transform: scale(0.97);
+}
+.chrome :focus-visible {
+  outline-color: var(--pink);
+}
