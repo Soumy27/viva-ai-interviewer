@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import statistics
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,7 +24,7 @@ from .db import (
     init_db,
     utcnow,
 )
-from .evaluation import schedule_evaluation
+from .evaluation import evaluation_sweep, schedule_evaluation
 from .llm_check import check_models
 from .planner import generate_plan, slug
 from .voice import last_seen_sweep, live_count, run_interview, warm_up
@@ -42,9 +43,10 @@ CONSENT_TEXT = (
 async def lifespan(app: FastAPI):
     await init_db()
     await asyncio.to_thread(warm_up)
-    sweep = asyncio.create_task(last_seen_sweep())
+    sweeps = [asyncio.create_task(last_seen_sweep()), asyncio.create_task(evaluation_sweep())]
     yield
-    sweep.cancel()
+    for s in sweeps:
+        s.cancel()
 
 
 app = FastAPI(title="AI Voice Interviewer", lifespan=lifespan)
@@ -213,7 +215,7 @@ async def get_session(session_id: str, db: AsyncSession = Depends(get_db)):
         await db.execute(select(TurnMetric).where(TurnMetric.session_id == session_id))
     ).scalars().all()
     ev = await db.get(Evaluation, session_id)
-    lat = [m.total_secs for m in metrics]
+    lat = [m.total_secs for m in metrics if _is_reply(m)]
     return {
         "id": s.id,
         "interview": _interview_out(iv),
@@ -238,7 +240,10 @@ async def get_session(session_id: str, db: AsyncSession = Depends(get_db)):
         "latency": _pct(lat),
         "evaluation": (
             {"status": ev.status, "model": ev.model, "result": ev.result, "error": ev.error,
-             "updated_at": ev.updated_at}
+             "updated_at": ev.updated_at,
+             # Normal runs take 10-30 s. Past this, offer a restart instead of a spinner.
+             "slow": ev.status in ("pending", "running")
+             and (utcnow() - _aware(ev.updated_at)).total_seconds() > 120}
             if ev else None
         ),
     }
@@ -273,6 +278,8 @@ async def ops(db: AsyncSession = Depends(get_db)):
             select(TurnMetric).where(TurnMetric.created_at >= since).order_by(TurnMetric.created_at)
         )
     ).scalars().all()
+    metrics = [m for m in metrics if _is_reply(m)]
+    stages = [_stages(m) for m in metrics]
     status_counts = dict(
         (await db.execute(select(CandidateSession.status, func.count()).group_by(
             CandidateSession.status))).all()
@@ -298,9 +305,9 @@ async def ops(db: AsyncSession = Depends(get_db)):
         "evaluations": eval_counts,
         "latency": {
             "voice_to_voice": _pct([m.total_secs for m in metrics]),
-            "stt": _pct([m.stt_secs for m in metrics if m.stt_secs]),
-            "llm": _pct([m.llm_secs for m in metrics if m.llm_secs]),
-            "tts": _pct([m.tts_secs for m in metrics if m.tts_secs]),
+            "listen": _pct([s["listen"] for s in stages if s]),
+            "llm": _pct([s["llm"] for s in stages if s]),
+            "speak": _pct([s["speak"] for s in stages if s]),
         },
         "series": [
             {"t": m.created_at, "total": m.total_secs, "session": m.session_id}
@@ -313,6 +320,7 @@ async def ops(db: AsyncSession = Depends(get_db)):
             "idle_nudges": event_counts.get("idle_nudge", 0),
             "injection_attempts": event_counts.get("injection_attempt", 0),
             "llm_failovers": event_counts.get("llm_failover", 0),
+            "evaluation_retries": event_counts.get("evaluation_retry", 0),
             "unverified_quotes_dropped": dropped,
             "evaluations_needing_review": human,
         },
@@ -387,6 +395,35 @@ def _interview_out(iv: Interview) -> dict:
         "plan": iv.plan,
         "created_at": iv.created_at,
     }
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)  # SQLite drops the zone
+
+
+def _is_reply(m: TurnMetric) -> bool:
+    """A greeting is timed from the connection, not from the candidate's last word, so it
+    would distort the response times (a resumed call's greeting once took 16 s)."""
+    return not any("from client connected" in line for line in (m.breakdown or {}).get("lines", []))
+
+
+_LINE_RE = re.compile(r"^\s*([\d.]+)s\s+([A-Za-z -]+?)\s*\[")
+_STAGE_OF = {
+    "endpointing wait": "listen", "transcription": "listen", "turn detection": "listen",
+    "LLM inference": "llm", "LLM tool call": "llm", "function handler": "llm",
+}
+
+
+def _stages(m: TurnMetric) -> dict[str, float] | None:
+    """Split one reply into three parts that add up to its total: knowing the candidate has
+    finished, deciding what to say, and starting to say it."""
+    out = {"listen": 0.0, "llm": 0.0, "speak": 0.0}
+    found = False
+    for line in (m.breakdown or {}).get("lines", []):
+        if hit := _LINE_RE.match(line):
+            found = True
+            out[_STAGE_OF.get(hit[2], "speak")] += float(hit[1])
+    return out if found else None
 
 
 def _pct(values: list[float]) -> dict:

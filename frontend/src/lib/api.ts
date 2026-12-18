@@ -68,6 +68,7 @@ export type Recommendation =
   | "advance"
   | "borderline"
   | "reject"
+  | "incomplete"
   | "insufficient_evidence";
 
 export type SessionRow = {
@@ -109,6 +110,7 @@ export type EvalResult = {
   integrity_notes: string[];
   unverified_quotes_dropped: number;
   needs_human_review: boolean;
+  review_reasons?: string[]; // missing on evaluations made before 19 Dec 2026
 };
 
 export type TurnRow = {
@@ -140,7 +142,7 @@ export type SessionDetail = {
   turns: TurnRow[];
   events: { type: string; detail: Record<string, unknown>; at: string }[];
   latency: Pct;
-  evaluation: { status: string; model: string; result: EvalResult; error: string; updated_at: string } | null;
+  evaluation: { status: string; model: string; result: EvalResult; error: string; updated_at: string; slow?: boolean } | null;
 };
 
 export type Ops = {
@@ -148,7 +150,7 @@ export type Ops = {
   sessions: Record<string, number>;
   events: Record<string, number>;
   evaluations: Record<string, number>;
-  latency: { voice_to_voice: Pct; stt: Pct; llm: Pct; tts: Pct };
+  latency: { voice_to_voice: Pct; listen: Pct; llm: Pct; speak: Pct };
   series: { t: string; total: number; session: string }[];
   quality: {
     turns_total: number;
@@ -157,6 +159,7 @@ export type Ops = {
     idle_nudges: number;
     injection_attempts: number;
     llm_failovers?: number;
+    evaluation_retries?: number;
     unverified_quotes_dropped: number;
     evaluations_needing_review: number;
   };
@@ -184,6 +187,7 @@ export const REC_LABEL: Record<Recommendation, string> = {
   advance: "Advance",
   borderline: "Borderline",
   reject: "Reject",
+  incomplete: "Cut short, no verdict",
   insufficient_evidence: "Not enough evidence",
 };
 
@@ -192,6 +196,7 @@ export const REC_PILL: Record<Recommendation, string> = {
   advance: "pill-good",
   borderline: "pill-warn",
   reject: "pill-bad",
+  incomplete: "pill-warn",
   insufficient_evidence: "",
 };
 

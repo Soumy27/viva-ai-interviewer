@@ -31,6 +31,23 @@ def detect_injection(text: str) -> str | None:
     return m.group(0) if m else None
 
 
+# Asking to hear the question again, or checking the line, is not an answer: it must not
+# use up a follow-up and must never be scored.
+_NOT_AN_ANSWER_RE = re.compile(
+    r"\b(repeat|rephrase|come again|pardon|clarify|one more time|"
+    r"(say|ask) (that|it|the question)( \w+)? again|"
+    r"(didn'?t|did not|couldn'?t|could not|can'?t|cannot) (hear|catch|get|understand) (that|you|it|the question|your)|"
+    r"(can|could|do) you hear me|i can hear you|are you (still )?there)\b",
+    re.IGNORECASE,
+)
+
+
+def is_not_an_answer(text: str) -> bool:
+    """True for a short request to repeat or clarify, or a connection check."""
+    words = (text or "").split()
+    return not words or (len(words) <= 14 and bool(_NOT_AN_ANSWER_RE.search(text)))
+
+
 @dataclass
 class DirectorState:
     duration_secs: float
@@ -45,6 +62,7 @@ class DirectorState:
     max_probes: int = 2
     resumed: bool = False
     opening_done: bool = False
+    asked_to_repeat: bool = False  # the candidate's last turn wasn't an answer
 
 
 class InterviewDirector:
@@ -105,6 +123,9 @@ class InterviewDirector:
         if not self.s.opening_done:
             self.s.opening_done = True
             return
+        if self.s.asked_to_repeat:  # restating a question is not a follow-up
+            self.s.asked_to_repeat = False
+            return
         if not topic_changed and not self.s.wrapping_up:
             self.s.probes_on_topic += 1
 
@@ -142,8 +163,8 @@ class InterviewDirector:
             )
         if self.time_left < 50 and s.topic_index < self.n_topics - 1:
             return (
-                "Under a minute left. Call next_topic for this topic, and when it returns, "
-                "call end_interview instead of asking the remaining questions."
+                "Under a minute left. Call next_topic for this topic; the interview then closes "
+                "instead of starting another question."
             )
         probes_left = s.max_probes - s.probes_on_topic
         return (
@@ -198,8 +219,8 @@ class InterviewDirector:
             ]
         lines += [
             "",
-            "TOOLS: call next_topic when this topic is done (it returns the next question to ask, "
-            "ask it in the same reply with a brief transition). Call end_interview only when the "
+            "TOOLS: call next_topic when this topic is done. Call it straight away, without saying "
+            "anything first: the next planned question is then asked for you. Call end_interview only when the "
             "directive says so or the candidate asks to stop.",
             "",
             f"DIRECTIVE FOR THIS REPLY: {self.directive()}",

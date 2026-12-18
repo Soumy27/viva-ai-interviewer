@@ -1,7 +1,7 @@
 """Live interview: one Pipecat pipeline per candidate WebSocket.
 
-mic PCM -> Gnani STT -> user turn aggregator (Silero VAD, barge-in)
-        -> StateSync (director rewrites the system prompt) -> Gemini (tools)
+mic PCM -> Gnani STT -> user turn aggregator (Silero VAD, turns.py, barge-in)
+        -> StateSync (director rewrites the system prompt) -> LLM (Groq, Gemini behind it)
         -> Gnani TTS -> speaker PCM -> assistant turn aggregator
 
 Every finished turn and the director state are written to the database at once,
@@ -19,17 +19,16 @@ from fastapi import WebSocket
 from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
-from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import (
     EndFrame,
     Frame,
+    FunctionCallResultProperties,
     LLMContextFrame,
     LLMRunFrame,
     LLMTextFrame,
     OutputTransportMessageUrgentFrame,
+    TTSSpeakFrame,
 )
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
 from pipecat.pipeline.llm_switcher import LLMSwitcher
@@ -38,7 +37,6 @@ from pipecat.pipeline.service_switcher import ServiceSwitcherStrategyFailover
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.turns.user_stop.turn_analyzer_user_turn_stop_strategy import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
@@ -66,11 +64,12 @@ from .db import (
     TurnMetric,
     utcnow,
 )
-from .director import DirectorState, InterviewDirector, detect_injection
+from .director import DirectorState, InterviewDirector, detect_injection, is_not_an_answer
 from .evaluation import schedule_evaluation
 from .gemini import http_options
 from .groq_llm import live_groq
 from .serializer import MIC_RATE, SPEAKER_RATE, BrowserPCMSerializer
+from .turns import TranscriptTurnStop
 
 settings = get_settings()
 
@@ -326,13 +325,11 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
     aggregators = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
-            vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=0.6)),
-            # Smart Turn waits up to 3 s by default when it thinks the sentence is unfinished;
-            # in the first live test that made two replies take ~4.5 s. 1.6 s still lets a
-            # candidate pause to think without the interviewer feeling slow.
+            vad_analyzer=SileroVADAnalyzer(),
             user_turn_strategies=UserTurnStrategies(
-                stop=[TurnAnalyzerUserTurnStopStrategy(
-                    turn_analyzer=LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=1.6))
+                stop=[TranscriptTurnStop(
+                    silence_secs=settings.turn_silence_secs,
+                    unfinished_secs=settings.turn_unfinished_secs,
                 )]
             ),
             user_idle_timeout=14.0,
@@ -441,7 +438,25 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
         schedule_evaluation(session_id)
 
     # ---- tools -------------------------------------------------------------
+    async def ask_planned_question(params: FunctionCallParams, topic: dict, opener: str) -> None:
+        """Speak the planned question itself instead of asking the model to read it out.
+
+        That saves a second model call on every topic change, and every candidate hears
+        the question in exactly the words the hiring team approved.
+        """
+        await params.result_callback(
+            {"status": "ok", "topic_number": director.s.topic_index + 1, "of": director.n_topics,
+             "asked_for_you": topic["question"]},
+            properties=FunctionCallResultProperties(run_llm=False),
+        )
+        await params.llm.push_frame(TTSSpeakFrame(f"{opener} {topic['question']}".strip()))
+
     async def next_topic(params: FunctionCallParams):
+        if state["topic_changed"] and director.current_topic is not None:
+            # The candidate kept talking before the last question was spoken. They never
+            # heard it, so it can't be finished: ask it now instead of skipping a topic.
+            await ask_planned_question(params, director.current_topic, "Thanks.")
+            return
         if director.s.resumed and director.current_topic is not None:
             # Reconnected and the candidate has not answered yet: never skip their question.
             await params.result_callback(
@@ -455,9 +470,7 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
         new_topic = director.advance(args.get("assessment", "partial"), args.get("note", ""))
         state["topic_changed"] = True
         refresh_system_prompt()
-        await persist()
-        await send(state_msg())
-        if new_topic is None or director.time_left < 40:
+        if new_topic is None or director.time_left < 50:
             director.begin_wrap_up()
             refresh_system_prompt()
             await persist()
@@ -466,15 +479,11 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
                  "the candidate, explain the team will review and follow up, say goodbye."}
             )
             return
-        await params.result_callback(
-            {
-                "status": "ok",
-                "topic_number": director.s.topic_index + 1,
-                "of": director.n_topics,
-                "next_question": new_topic["question"],
-                "instruction": "Give a brief neutral transition and ask next_question now.",
-            }
-        )
+        openers = ("Got it, thank you.", "Thanks for that.", "Okay, thank you.")
+        await ask_planned_question(params, new_topic, openers[director.s.topic_index % len(openers)])
+        # Saved after the question is on its way: a database write must not delay it.
+        await persist()
+        await send(state_msg())
 
     async def end_interview(params: FunctionCallParams):
         reason = (params.arguments or {}).get("reason", "completed")
@@ -503,6 +512,7 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
         if not text:
             return
         director.s.resumed = False
+        director.s.asked_to_repeat = is_not_an_answer(text)
         state["idle_nudges"] = 0
         await save_turn("candidate", text)
         await send({"type": "transcript", "role": "candidate", "text": text})
@@ -647,13 +657,12 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
 
 
 def warm_up() -> None:
-    """Load the voice-activity and turn-detection models once at startup.
+    """Load the voice-activity model once at startup.
 
     On a small cloud instance the first load is slow; doing it before anyone connects
     keeps that delay out of the first candidate's greeting.
     """
     SileroVADAnalyzer()
-    LocalSmartTurnAnalyzerV3()
 
 
 async def last_seen_sweep() -> None:

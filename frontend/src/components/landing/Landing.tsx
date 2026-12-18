@@ -486,8 +486,8 @@ function ReviewFragment() {
 
 function LatencyFragment() {
   const rows = [
-    { label: "p50", v: 0.92 },
-    { label: "p95", v: 1.31 },
+    { label: "p50", v: 1.96 },
+    { label: "p95", v: 2.67 },
   ];
   return (
     <div className="ui ui-lat" data-ui>
@@ -496,8 +496,8 @@ function LatencyFragment() {
         <div key={r.label} className="lat-row">
           <span className="num lat-label">{r.label}</span>
           <span className="lat-track">
-            <span className="lat-fill" style={{ width: `${(r.v / 2) * 100}%` }} />
-            <span className="lat-target" style={{ left: "75%" }} />
+            <span className="lat-fill" style={{ width: `${(r.v / 3) * 100}%` }} />
+            <span className="lat-target" style={{ left: "50%" }} />
           </span>
           <span className="num lat-v">{r.v.toFixed(2)} s</span>
         </div>
@@ -641,7 +641,7 @@ function Footer() {
             <div>
               <p className="foot-k">Built on</p>
               <span>Gnani speech</span>
-              <span>Gemini</span>
+              <span>Groq and Gemini</span>
               <span>Pipecat</span>
             </div>
           </div>

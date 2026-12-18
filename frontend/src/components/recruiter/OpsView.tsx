@@ -39,7 +39,7 @@ export function OpsView() {
         </section>
         <section className="card p-5">
           <h2 className="text-[16px] font-semibold">Where the time goes</h2>
-          <p className="mt-0.5 text-[13px] text-muted">Time to first output for each stage, p50 and p95.</p>
+          <p className="mt-0.5 text-[13px] text-muted">The three parts of every reply, p50 and p95. Greetings are not counted.</p>
           <Stages l={data.latency} />
         </section>
       </div>
@@ -60,6 +60,7 @@ export function OpsView() {
           <dl className="mt-3 flex flex-col">
             <Row k="Evaluations done" v={data.evaluations.done || 0} />
             <Row k="Evaluations failed" v={data.evaluations.failed || 0} warn />
+            <Row k="Restarted after a server restart" v={data.quality.evaluation_retries ?? 0} />
             <Row k="Flagged for a human check" v={data.quality.evaluations_needing_review} />
             <Row k="Made-up quotes caught and removed" v={data.quality.unverified_quotes_dropped} />
             <Row k="Interviews in progress" v={data.sessions.in_progress || 0} />
@@ -73,9 +74,9 @@ export function OpsView() {
 
 function slowest(d: Ops) {
   const s = [
-    ["Speech-to-text", d.latency.stt.p50],
-    ["The LLM", d.latency.llm.p50],
-    ["Text-to-speech", d.latency.tts.p50],
+    ["Hearing they've finished", d.latency.listen.p50],
+    ["Deciding what to say", d.latency.llm.p50],
+    ["Starting to speak", d.latency.speak.p50],
   ] as const;
   return [...s].sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))[0][0];
 }
@@ -100,22 +101,23 @@ function Row({ k, v, warn }: { k: string; v: number; warn?: boolean }) {
 }
 
 function Stages({ l }: { l: Ops["latency"] }) {
-  const rows: [string, Pct][] = [
-    ["Speech-to-text (Gnani)", l.stt],
-    ["LLM (Gemini)", l.llm],
-    ["Text-to-speech (Gnani)", l.tts],
+  const rows: [string, string, Pct][] = [
+    ["Hearing they've finished", "Short pause, then Gnani's transcript", l.listen],
+    ["Deciding what to say", "Groq, with Gemini as backup", l.llm],
+    ["Starting to speak", "Gnani's voice", l.speak],
   ];
-  const max = Math.max(0.5, ...rows.map(([, p]) => p.p95 ?? 0));
+  const max = Math.max(0.5, ...rows.map(([, , p]) => p.p95 ?? 0));
   return (
     <ul className="mt-5 flex flex-col gap-5">
-      {rows.map(([name, p]) => (
+      {rows.map(([name, how, p]) => (
         <li key={name}>
-          <div className="flex justify-between gap-3 text-[14px]">
+          <div className="flex flex-wrap justify-between gap-x-3 text-[14px]">
             <span>{name}</span>
-            <span className="num text-muted">
+            <span className="num shrink-0 whitespace-nowrap text-muted">
               {fmtMs(p.p50)} <span className="text-faint">/ {fmtMs(p.p95)}</span>
             </span>
           </div>
+          <p className="mt-0.5 text-[12px] text-faint">{how}</p>
           <div className="relative mt-2 h-2 rounded-sm bg-[var(--rule)]">
             {p.p95 != null && <span className="absolute inset-y-0 left-0 rounded-sm bg-[var(--sand)]" style={{ width: `${(p.p95 / max) * 100}%` }} />}
             {p.p50 != null && <span className="absolute inset-y-0 left-0 rounded-sm bg-[var(--accent)]" style={{ width: `${(p.p50 / max) * 100}%` }} />}

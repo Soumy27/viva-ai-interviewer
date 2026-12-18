@@ -80,7 +80,7 @@ export function SessionReview({ id }: { id: string }) {
         <aside className="flex flex-col gap-6">
           {result && <Summary r={result} />}
           <Timeline data={data} onJump={jump} />
-          <Record data={data} />
+          <Record data={data} onRescored={reload} />
         </aside>
       </div>
 
@@ -102,7 +102,16 @@ function Finding({ data, result, onRetry }: { data: SessionDetail; result: EvalR
       </p>
     );
   if (!ev || ev.status === "pending" || ev.status === "running")
-    return <p className="mt-6 text-[15px] text-muted" aria-live="polite">Evaluating the transcript… this takes about 20 seconds.</p>;
+    return ev?.slow ? (
+      <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-3" aria-live="polite">
+        <p className="max-w-[60ch] text-[15px] text-muted">
+          This evaluation is taking longer than usual. If it was interrupted, it restarts by itself within a few minutes.
+        </p>
+        <ScoreAgain id={data.id} onDone={onRetry} label="Restart it now" />
+      </div>
+    ) : (
+      <p className="mt-6 text-[15px] text-muted" aria-live="polite">Evaluating the transcript… this takes about 20 seconds.</p>
+    );
   if (ev.status === "failed")
     return (
       <div className="mt-6">
@@ -117,7 +126,7 @@ function Finding({ data, result, onRetry }: { data: SessionDetail; result: EvalR
     );
   const r = result!;
   const scored = r.criteria.filter((c) => c.score != null).length;
-  const low = r.criteria.filter((c) => c.agreement === "low").map((c) => c.name);
+  const reasons = r.review_reasons ?? [];
   return (
     <div className="mt-6 flex flex-wrap items-end gap-x-10 gap-y-4">
       <div>
@@ -132,11 +141,50 @@ function Finding({ data, result, onRetry }: { data: SessionDetail; result: EvalR
         <span className={`pill mt-1 h-7 px-3 text-[13px] ${REC_PILL[r.recommendation]}`}>{REC_LABEL[r.recommendation]}</span>
       </div>
       <p className="max-w-[60ch] text-[14px] text-muted">
-        {scored} of {r.criteria.length} criteria had enough evidence to score.
+        {r.criteria.length ? `${scored} of ${r.criteria.length} criteria had enough evidence to score.` : "There were no answers to score."}
         {r.unverified_quotes_dropped > 0 && ` ${r.unverified_quotes_dropped} quotes the AI cited weren't in the transcript and were thrown out.`}
-        {low.length > 0 && <span className="text-[var(--warn)]"> The two independent scorings disagreed on {low.join(", ")}; read those answers yourself.</span>}
       </p>
+      {reasons.length > 0 && (
+        <div className="w-full max-w-[80ch] rounded-md bg-[var(--warn-tint)] px-4 py-3 text-[14px] text-[var(--warn)]">
+          <p className="font-medium">
+            {r.recommendation === "incomplete" ? "Cut short, so there is no recommendation. Consider inviting them back." : "Read the transcript before you decide."}
+          </p>
+          <ul className="mt-1 list-disc pl-5">
+            {reasons.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
+  );
+}
+
+function ScoreAgain({ id, onDone, label }: { id: string; onDone: () => void; label: string }) {
+  const [state, setState] = useState<"idle" | "busy" | "started">("idle");
+  const [err, setErr] = useState("");
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <button
+        className="btn btn-secondary"
+        disabled={state !== "idle"}
+        onClick={async () => {
+          setState("busy");
+          setErr("");
+          try {
+            await api(`/api/sessions/${id}/evaluate`, { method: "POST", recruiter: true });
+            setState("started");
+            onDone();
+          } catch (e) {
+            setErr((e as Error).message);
+            setState("idle");
+          }
+        }}
+      >
+        {state === "idle" ? label : "Scoring…"}
+      </button>
+      {err && <span role="alert" className="text-[13px] text-[var(--bad)]">{err}</span>}
+    </span>
   );
 }
 
@@ -250,6 +298,7 @@ const EVENT_LABEL: Record<string, string> = {
   idle_nudge: "Long silence, interviewer checked in",
   injection_attempt: "Tried to instruct the AI",
   llm_failover: "Model busy, switched to backup model",
+  evaluation_retry: "Evaluation restarted after a server restart",
   time_up_wrap: "Time budget reached",
   completed: "Interview ended",
   error: "Server error",
@@ -342,7 +391,7 @@ function nearestTurn(turns: TurnRow[], at: number) {
   return best?.idx ?? turns[0]?.idx ?? null;
 }
 
-function Record({ data }: { data: SessionDetail }) {
+function Record({ data, onRescored }: { data: SessionDetail; onRescored: () => void }) {
   return (
     <section className="card p-5 text-[13px]" aria-labelledby="rec-h">
       <h2 id="rec-h" className="text-[16px] font-semibold">
@@ -360,6 +409,12 @@ function Record({ data }: { data: SessionDetail }) {
         <dt className="text-faint">Evaluator</dt>
         <dd>{data.evaluation?.model || "—"}</dd>
       </dl>
+      {data.evaluation?.status === "done" && (
+        <div className="mt-4">
+          {/* keyed by time, so the button is ready again once the new scores are in */}
+          <ScoreAgain key={data.evaluation.updated_at} id={data.id} onDone={onRescored} label="Score again" />
+        </div>
+      )}
     </section>
   );
 }

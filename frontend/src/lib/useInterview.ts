@@ -15,7 +15,9 @@ export type LiveState = {
   wrapping_up: boolean;
 };
 
-const FATAL_CODES = new Set([4401, 4410, 1011]);
+// 1011 (server error) is not here on purpose: a crash or a database blip during a reconnect
+// should be retried like any other drop.
+const FATAL_CODES = new Set([4401, 4410]);
 const MAX_RECONNECT_MS = 90_000;
 
 export function useInterview(sessionId: string, token: string) {

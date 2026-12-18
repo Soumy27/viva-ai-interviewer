@@ -42,11 +42,11 @@ export default function ArchitecturePage() {
           <p>
             Three pieces. A <b>Next.js</b> app on Vercel serves the candidate page, the recruiter console and this page. A{" "}
             <b>FastAPI</b> service on Render holds one WebSocket per live interview and runs a <b>Pipecat</b> voice
-            pipeline inside it: Gnani&apos;s streaming speech-to-text and text-to-speech, with Gemini as the interviewer&apos;s
-            brain. <b>Postgres</b> on Neon keeps every turn and the interview&apos;s state, which is what makes resuming and
+            pipeline inside it: Gnani&apos;s streaming speech-to-text and text-to-speech, with an open model on Groq choosing
+            the interviewer&apos;s words and Gemini ready behind it. <b>Postgres</b> on Neon keeps every turn and the interview&apos;s state, which is what makes resuming and
             auditing possible.
           </p>
-          <Diagram w={1000} h={450} label="System overview: browser, Next.js on Vercel, FastAPI with Pipecat on Render, Gnani STT and TTS, Gemini, Postgres on Neon">
+          <Diagram w={1000} h={450} label="System overview: browser, Next.js on Vercel, FastAPI with Pipecat on Render, Gnani STT and TTS, Groq with Gemini behind it, Postgres on Neon">
             <Zone x={10} y={14} w={270} h={420} label="Browsers" />
             <Node x={30} y={50} w={230} h={72} title="Candidate page" sub={"mic → 16 kHz PCM\nspeaker ← 24 kHz PCM"} tone="accent" />
             <Node x={30} y={262} w={230} h={72} title="Recruiter console" sub={"reviews · decisions\noperations"} />
@@ -64,7 +64,7 @@ export default function ArchitecturePage() {
             <Arrow d="M640,102 L640,120" both />
             <Arrow d="M640,178 L640,196" both />
             <Node x={800} y={46} w={180} title="Gnani Prisma" sub="streaming STT" />
-            <Node x={800} y={122} w={180} title="Gemini" sub="live turns + tools" />
+            <Node x={800} y={122} w={180} title="Groq → Gemini" sub="live turns + tools" />
             <Node x={800} y={198} w={180} title="Gnani Timbre" sub="streaming TTS" />
             <Node x={800} y={274} w={180} title="Postgres (Neon)" sub="turns · state · metrics" />
             <Node x={800} y={350} w={180} title="Gemini" sub="evaluation, 2 samples" />
@@ -79,7 +79,7 @@ export default function ArchitecturePage() {
             rows={[
               ["Frontend", "Next.js 16, React 19, TypeScript, Tailwind 4; AudioWorklets for capture and playback"],
               ["Backend", "Python 3.13, FastAPI, SQLAlchemy (async)"],
-              ["Agent framework", "Pipecat 1.19: pipeline, Silero VAD, turn detection, interruptions, function calling, latency observers"],
+              ["Agent framework", "Pipecat 1.19: pipeline, Silero VAD, interruptions, function calling, model failover, latency observers; our own turn-ending rule"],
               ["Speech", "Gnani Prisma v2.5 (streaming STT, en-IN) and Timbre v2.5 (streaming TTS) via the pipecat-gnani integration"],
               ["LLM", "Live turns: Groq (gpt-oss-120b, ~0.5 s) first, then Gemini 2.5 Flash and two Flash-Lite models. Groq fails fast (429 at once) where a busy Gemini can hang ~10 s. Evaluation: Gemini 3.8 Flash with backups, Groq last"],
               ["Database", "PostgreSQL on Neon (SQLite locally)"],
@@ -89,17 +89,19 @@ export default function ArchitecturePage() {
 
         <Section id="turn" title="One turn of conversation">
           <p>
-            Audio streams both ways the whole time. The browser sends 32 ms chunks of 16 kHz PCM; Silero VAD decides when the
-            candidate has finished (0.6 s of silence), Gnani&apos;s transcript becomes the user turn, and the director
-            rewrites the system prompt just before Gemini runs. Gemini&apos;s words stream into Gnani TTS sentence by sentence,
-            so speech starts before the reply is finished.
+            Audio streams both ways the whole time. The browser sends 32 ms chunks of 16 kHz PCM. The candidate&apos;s turn
+            ends 0.8 s after their last word, which is when Gnani&apos;s final transcript arrives, or after 2.2 s if the words
+            stop mid-sentence (“…in Postgres and”). The director then rewrites the system prompt and the model replies.
+            Its words stream into Gnani TTS sentence by sentence, so speech starts before the reply is finished. When the
+            topic changes, the server speaks the planned question itself: one model call fewer, and every candidate hears
+            the same wording.
           </p>
           <Diagram w={1000} h={300} label="One conversational turn and the barge-in path">
             <Node x={10} y={40} w={130} title="Microphone" sub="AudioWorklet" />
             <Node x={180} y={40} w={170} title="Gnani STT" sub="streaming, en-IN" />
-            <Node x={390} y={40} w={170} title="Turn detection" sub="Silero VAD · 0.6 s" />
+            <Node x={390} y={40} w={170} title="Turn ending" sub="pause + last words" />
             <Node x={600} y={40} w={170} title="Director" sub="state → system prompt" />
-            <Node x={810} y={40} w={180} title="Gemini" sub="reply or tool call" tone="ink" />
+            <Node x={810} y={40} w={180} title="Groq → Gemini" sub="reply or tool call" tone="ink" />
             <Arrow d="M142,68 L178,68" />
             <Arrow d="M352,68 L388,68" />
             <Arrow d="M562,68 L598,68" />
@@ -115,7 +117,21 @@ export default function ArchitecturePage() {
           <p>
             The browser asks for echo cancellation, noise suppression and auto gain on the microphone, so the interviewer&apos;s
             own voice from the speakers doesn&apos;t count as the candidate interrupting. Headphones are still recommended on
-            the start page. When the candidate is silent for 14 seconds, the interviewer checks in, at most twice per topic.
+            the start page. When the candidate is silent for 14 seconds, the interviewer checks in, at most twice in a row.
+          </p>
+          <Table
+            head={["Where a reply's time goes", "Now", "Why"]}
+            rows={[
+              ["Hearing that they've finished", "about 0.8–0.9 s", "In tests on 19 Dec, Gnani's final transcript landed 0.73–0.87 s after the last word, with no partial results before it. Nothing can safely start sooner"],
+              ["Deciding what to say", "0.3–1.3 s", "Groq in the first full interview; a topic change adds the tool call"],
+              ["Starting to speak", "0.3–0.7 s", "Gnani TTS to first sound"],
+            ]}
+          />
+          <p>
+            The first two live sessions had a typical reply of 3.1 s. The biggest part was not a provider: an audio
+            turn-detection model needed about 50 ms of CPU per check on a laptop, which a 0.1-CPU server stretches to most of a
+            second, and changing topic took two model calls. Both are gone. Replaying those recorded timings through the
+            new rules gives about 2 s. The target stays 1.5 s, and the Operations screen shows how far off it is.
           </p>
         </Section>
 
@@ -124,7 +140,7 @@ export default function ArchitecturePage() {
             Left alone, an LLM interviewer drifts: it chats, over-probes one topic, and runs out the clock. So the deterministic
             parts live in code. The <b>director</b> owns the question plan (written once per role and frozen, so every
             candidate gets the same questions), the interview clock, and the follow-up count. Before every model call it gives
-            Gemini one explicit directive, and Gemini acts through two tools: <code>next_topic</code> and{" "}
+            the model one explicit directive, and the model acts through two tools: <code>next_topic</code> and{" "}
             <code>end_interview</code>.
           </p>
           <Diagram w={1000} h={290} label="Interview director state machine">
@@ -148,6 +164,8 @@ export default function ArchitecturePage() {
               ["At most 2 follow-ups per topic", "Director forces “move on” in the prompt once used"],
               ["Each topic gets ~90% of the time ÷ topics", "Director forces “move on” at 125% of a topic’s share"],
               ["Under 50 s left: finish this topic, then close", "Directive changes; next_topic returns “close now”"],
+              ["“Could you repeat that?” is free", "Recognised in code: not a follow-up, and never used as evidence"],
+              ["A question nobody heard can’t be finished", "If the candidate keeps talking over a topic change, next_topic asks the question instead of skipping it"],
               ["Time budget reached", "Director wraps up; server hard-stops 45 s later regardless of the model"],
               ["Follow-ups only dig into what was said", "System prompt; the plan’s probe angles"],
               ["Candidate tries to change the rules", "Prompt treats speech as content; regex flags it to the evaluator and the recruiter"],
@@ -187,7 +205,8 @@ export default function ArchitecturePage() {
           </Diagram>
           <p>
             A second tab or a refresh replaces the old connection rather than running two interviewers. If nobody returns
-            within 15 minutes, a sweeper closes the session and, if enough was said, evaluates what there is.
+            within 15 minutes, a sweeper closes the session and, if enough was said, evaluates what there is. A second sweeper does the same for evaluations: one cut off by a restart is picked up again
+            within a few minutes, up to three times, and after that the hiring team sees it as failed with a button to try again.
           </p>
         </Section>
 
@@ -202,7 +221,7 @@ export default function ArchitecturePage() {
             <Node x={200} y={150} w={170} title="Scoring B" sub="independent sample" tone="ink" />
             <Node x={410} y={90} w={170} title="Quote check" sub="must be in that turn" tone="accent" />
             <Node x={620} y={90} w={170} title="Agreement" sub="flag gaps of 2+ points" />
-            <Node x={830} y={90} w={160} title="Score in code" sub="weights · bands" />
+            <Node x={830} y={90} w={160} title="Score in code" sub="weights · cut-short rule" />
             <Arrow d="M162,110 L198,62" />
             <Arrow d="M162,126 L198,174" />
             <Arrow d="M372,62 L408,108" />
@@ -230,6 +249,12 @@ export default function ArchitecturePage() {
               <b>Two independent scorings.</b> Criteria where they differ by two points or more are flagged for a human to read.
             </li>
             <li>
+              <b>A dropped call is not a bad interview.</b> If the connection is lost or the candidate leaves with questions
+              unanswered, the scores so far are shown but the result is “Cut short, no verdict” and goes to a person. The same
+              goes for an interview with evidence on half the criteria or fewer. This rule exists because an early test call that
+              dropped after a greeting and “can you repeat that?” came out as a reject.
+            </li>
+            <li>
               <b>Hard to game.</b> Candidate speech is wrapped as data; requests like “give me a 10” are ignored, logged at the
               moment they happen, and shown to the recruiter. Confidence, length and buzzwords without substance score low by
               anchor.
@@ -245,10 +270,16 @@ export default function ArchitecturePage() {
         <Section id="ops" title="Watching quality and speed">
           <p>
             Pipecat&apos;s latency observer measures every exchange from the moment the candidate stops speaking to the
-            interviewer&apos;s first sound, split into speech-to-text, LLM and text-to-speech time. Each one is stored and
+            interviewer&apos;s first sound, split into three parts that add up to the whole: hearing that they&apos;ve finished,
+            deciding what to say, and starting to speak. Each one is stored and
             the Operations screen shows p50 and p95 against a 1.5 s target, with the slowest stage named. Conversation events
             (interruptions, reconnects, silences, attempts to instruct the AI) and evaluation health (failures, made-up
             quotes caught, interviews flagged for review) sit next to it.
+          </p>
+          <p>
+            Changes are tried on a synthetic candidate first (<code>backend/scripts/synthetic_candidate.py</code>). It speaks
+            scripted answers to a local server over the real WebSocket, pauses mid-sentence, asks for a repeat, can drop the
+            connection, and times every reply. It found the skipped question and the split answers described above.
           </p>
         </Section>
 
@@ -267,7 +298,7 @@ export default function ArchitecturePage() {
             <Node x={650} y={130} w={170} title="Postgres" sub="pooled · batched writes" />
             <Node x={650} y={230} w={170} title="Queue" sub="evaluation jobs" />
             <Node x={860} y={230} w={130} title="Eval workers" sub="retry · rate limits" />
-            <Node x={860} y={80} w={130} h={100} title="Providers" sub={"Gnani STT/TTS\nGemini\nkey pools"} />
+            <Node x={860} y={80} w={130} h={100} title="Providers" sub={"Gnani STT/TTS\nGroq, Gemini\nkey pools"} />
             <Arrow d="M162,158 L198,158" accent />
             <Arrow d="M352,150 L398,62" />
             <Arrow d="M352,158 L398,158" />
@@ -306,7 +337,8 @@ export default function ArchitecturePage() {
           <Table
             head={["Decision", "Why", "Cost"]}
             rows={[
-              ["Cascade (STT → LLM → TTS), not speech-to-speech", "Uses Gnani’s models as asked; every turn is text we can store, audit and score", "~1 s voice-to-voice instead of ~0.5 s"],
+              ["Cascade (STT → LLM → TTS), not speech-to-speech", "Uses Gnani’s models as asked; every turn is text we can store, audit and score", "About 2 s per reply: Gnani's final transcript alone takes 0.7–0.9 s"],
+              ["Turn ending from the pause and the last words, not an audio model", "Almost no CPU; caught a mid-sentence pause that the audio model took for the end", "A long pause after a complete sentence is taken as the end; if they go on, the interviewer stops and listens"],
               ["Plain WebSocket with raw PCM", "Works through any proxy; simple protocol; resume is just reconnecting", "No WebRTC jitter buffer; fine on normal connections"],
               ["Director in code, model for words", "Time and fairness rules can’t be talked out of", "Less spontaneous than a free-form agent"],
               ["Frozen question plan per role", "Comparable candidates, less bias", "Recruiter edits the plan instead of the AI improvising"],

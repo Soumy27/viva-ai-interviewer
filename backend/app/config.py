@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     tts_model: str = "timbre-v2.5"
     tts_voice: str = "Kaveri"  # timbre-v2.5 English (India) voice
 
+    # Turn taking, in seconds since the candidate's last word (see turns.py)
+    turn_silence_secs: float = 0.8  # the answer sounds finished
+    turn_unfinished_secs: float = 2.2  # it stopped mid-sentence ("...and"), so wait for more
+
     # Interview behaviour
     max_probes_per_topic: int = 2
     wrap_up_grace_secs: int = 45  # hard stop this long after the time budget
