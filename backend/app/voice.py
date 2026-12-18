@@ -615,6 +615,16 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
                 pass
 
 
+def warm_up() -> None:
+    """Load the voice-activity and turn-detection models once at startup.
+
+    On a small cloud instance the first load is slow; doing it before anyone connects
+    keeps that delay out of the first candidate's greeting.
+    """
+    SileroVADAnalyzer()
+    LocalSmartTurnAnalyzerV3()
+
+
 async def last_seen_sweep() -> None:
     """Mark sessions abandoned when nobody came back within the reconnect window."""
     while True:

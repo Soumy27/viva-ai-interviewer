@@ -26,7 +26,7 @@ from .db import (
 from .evaluation import schedule_evaluation
 from .llm_check import check_models
 from .planner import generate_plan, slug
-from .voice import last_seen_sweep, live_count, run_interview
+from .voice import last_seen_sweep, live_count, run_interview, warm_up
 
 settings = get_settings()
 
@@ -41,6 +41,7 @@ CONSENT_TEXT = (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    await asyncio.to_thread(warm_up)
     sweep = asyncio.create_task(last_seen_sweep())
     yield
     sweep.cancel()
