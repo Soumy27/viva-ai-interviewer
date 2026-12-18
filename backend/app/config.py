@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
     groq_reasoning_effort: str = "low"  # keep thinking short: the candidate is waiting
+    # Live replies: "groq-first" (fastest and fails fast: a 429 comes back at once, so the
+    # switch to Gemini costs ~1 s) or "gemini-first" (Gemini can hang ~10 s when busy).
+    # Only applies when GROQ_API_KEY is set. Evaluation always starts on Gemini.
+    live_llm_order: str = "groq-first"
     stt_model: str = "prisma-v2.5"
     tts_model: str = "timbre-v2.5"
     tts_voice: str = "Kaveri"  # timbre-v2.5 English (India) voice

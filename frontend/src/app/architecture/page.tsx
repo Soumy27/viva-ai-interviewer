@@ -81,7 +81,7 @@ export default function ArchitecturePage() {
               ["Backend", "Python 3.13, FastAPI, SQLAlchemy (async)"],
               ["Agent framework", "Pipecat 1.19: pipeline, Silero VAD, turn detection, interruptions, function calling, latency observers"],
               ["Speech", "Gnani Prisma v2.5 (streaming STT, en-IN) and Timbre v2.5 (streaming TTS) via the pipecat-gnani integration"],
-              ["LLM", "Gemini 2.5 Flash for live turns (fastest under load), Gemini 3.8 Flash for evaluation; each has a backup chain (Flash-Lite models) that takes over when Gemini is overloaded"],
+              ["LLM", "Live turns: Groq (gpt-oss-120b, ~0.5 s) first, then Gemini 2.5 Flash and two Flash-Lite models. Groq fails fast (429 at once) where a busy Gemini can hang ~10 s. Evaluation: Gemini 3.8 Flash with backups, Groq last"],
               ["Database", "PostgreSQL on Neon (SQLite locally)"],
             ]}
           />

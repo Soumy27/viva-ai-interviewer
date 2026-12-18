@@ -52,7 +52,7 @@ export function OpsView() {
             <Row k="Reconnected after a drop or refresh" v={data.quality.reconnects} />
             <Row k="Long silences the interviewer checked on" v={data.quality.idle_nudges} />
             <Row k="Tried to instruct the AI" v={data.quality.injection_attempts} warn />
-            <Row k="Switched to the backup model (Gemini busy)" v={data.quality.llm_failovers ?? 0} />
+            <Row k="Switched to a backup model (main model busy)" v={data.quality.llm_failovers ?? 0} />
           </dl>
         </section>
         <section className="card p-5">

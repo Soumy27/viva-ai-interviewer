@@ -81,8 +81,9 @@ async def check_models() -> dict:
     results = dict(zip(jobs, await asyncio.gather(*jobs.values())))
 
     groq_name = [f"groq:{s.groq_model}"] if groq_on else []
+    groq_first = groq_on and s.live_llm_order.strip().lower() == "groq-first"
     return {
-        "live_chain": live + groq_name,
+        "live_chain": groq_name + live if groq_first else live + groq_name,
         "evaluation_chain": evaluation + groq_name,
         "groq_enabled": groq_on,
         "models": results,

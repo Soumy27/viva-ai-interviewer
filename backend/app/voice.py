@@ -263,11 +263,15 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
 
     # Primary + backup models. Each call retries once on 429/503 and gives up after 10 s;
     # if it still fails, the switcher moves to the next model and re-asks the same turn.
-    # Groq (free, different provider) goes last, so a Gemini-wide outage or an
-    # exhausted free quota still leaves the interviewer able to answer.
+    # Groq goes first by default: it answers in ~0.5 s and, when busy or over its free
+    # limit, says so at once (429), so switching to Gemini costs about a second. A busy
+    # Gemini can instead hang for ~10 s. LIVE_LLM_ORDER=gemini-first puts Groq last.
     llms = [gemini(m) for m in model_chain(settings.llm_model, settings.llm_fallback_models)]
     if groq := live_groq():
-        llms.append(groq)
+        if settings.live_llm_order.strip().lower() == "groq-first":
+            llms.insert(0, groq)
+        else:
+            llms.append(groq)
     llm = LLMSwitcher(
         llms=llms,
         strategy_type=SwitchWhenBusy,

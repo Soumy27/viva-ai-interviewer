@@ -249,7 +249,7 @@ const EVENT_LABEL: Record<string, string> = {
   barge_in: "Candidate interrupted",
   idle_nudge: "Long silence, interviewer checked in",
   injection_attempt: "Tried to instruct the AI",
-  llm_failover: "Gemini busy, switched to backup model",
+  llm_failover: "Model busy, switched to backup model",
   time_up_wrap: "Time budget reached",
   completed: "Interview ended",
   error: "Server error",

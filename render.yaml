@@ -16,8 +16,10 @@ services:
         sync: false
       - key: GOOGLE_API_KEY
         sync: false
-      - key: GROQ_API_KEY       # optional, free: backup LLM when Gemini is busy
+      - key: GROQ_API_KEY       # optional, free: fastest live model (goes first); Gemini backs it up
         sync: false
+      - key: LIVE_LLM_ORDER     # groq-first (default) or gemini-first
+        value: groq-first
       - key: DATABASE_URL       # Neon connection string
         sync: false
       - key: RECRUITER_KEY
