@@ -13,7 +13,8 @@ type PublicSession = { status: string };
 export function CandidateStart({ interviewId }: { interviewId: string }) {
   const router = useRouter();
   const [iv, setIv] = useState<PublicInterview | null>(null);
-  const [loadErr, setLoadErr] = useState("");
+  const [loadErr, setLoadErr] = useState<{ missing: boolean; message: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [resume, setResume] = useState<StoredSession | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -24,14 +25,14 @@ export function CandidateStart({ interviewId }: { interviewId: string }) {
   useEffect(() => {
     api<PublicInterview>(`/api/public/interviews/${interviewId}`)
       .then(setIv)
-      .catch((e: ApiError) => setLoadErr(e.message));
+      .catch((e) => setLoadErr({ missing: e instanceof ApiError && e.status === 404, message: (e as Error).message }));
     const prev = latestForInterview(interviewId);
     if (prev) {
       api<PublicSession>(`/api/public/sessions/${prev.sessionId}?token=${encodeURIComponent(prev.token)}`)
         .then((s) => (s.status === "in_progress" || s.status === "consented") && setResume(prev))
         .catch(() => {});
     }
-  }, [interviewId]);
+  }, [interviewId, attempt]);
 
   async function start(e: React.FormEvent) {
     e.preventDefault();
@@ -59,10 +60,24 @@ export function CandidateStart({ interviewId }: { interviewId: string }) {
         <span className="text-[13px] text-faint">Screening interview</span>
       </header>
 
-      {loadErr ? (
+      {loadErr && !loadErr.missing ? (
+        <div className="my-auto max-w-[460px] py-16" role="alert">
+          <h1 className="text-[28px] font-semibold tracking-[-0.02em]">We can&apos;t reach the server</h1>
+          <p className="mt-3 text-muted">Your link is fine. The server may be waking up, which can take a minute.</p>
+          <button
+            className="btn btn-primary mt-6"
+            onClick={() => {
+              setLoadErr(null);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      ) : loadErr ? (
         <div className="my-auto max-w-[460px] py-16">
           <h1 className="text-[28px] font-semibold tracking-[-0.02em]">This link doesn&apos;t work</h1>
-          <p className="mt-3 text-muted">{loadErr} Ask the recruiter who sent it for a new link.</p>
+          <p className="mt-3 text-muted">{loadErr.message}. Ask the recruiter who sent it for a new link.</p>
         </div>
       ) : !iv ? (
         <div className="my-auto flex flex-col gap-3 py-16" aria-busy="true">

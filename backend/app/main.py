@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
+import secrets
 import statistics
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,8 +41,25 @@ CONSENT_TEXT = (
 )
 
 
+class HideTokens(logging.Filter):
+    """Candidate tokens travel in the query string (a browser WebSocket can't send headers),
+    so keep them out of the access log: a token is enough to join as that candidate."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                re.sub(r"token=[^&\s\"]+", "token=***", a) if isinstance(a, str) else a for a in record.args
+            )
+        return True
+
+
+MAX_STARTS_PER_MINUTE = 30  # per interview link
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    for name in ("uvicorn.access", "uvicorn.error"):
+        logging.getLogger(name).addFilter(HideTokens())
     await init_db()
     await asyncio.to_thread(warm_up)
     sweeps = [asyncio.create_task(last_seen_sweep()), asyncio.create_task(evaluation_sweep())]
@@ -53,44 +72,53 @@ app = FastAPI(title="AI Voice Interviewer", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_list,
-    allow_origin_regex=r"https://.*\.vercel\.app",
+    # This project's own Vercel preview deployments; CORS_ORIGINS covers everything else.
+    allow_origin_regex=r"https://viva-ai-interviewer(-[a-z0-9-]+)?\.vercel\.app",
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
 def recruiter(x_recruiter_key: str = Header(default="")) -> None:
-    if x_recruiter_key != settings.recruiter_key:
+    if not settings.recruiter_key_ok:
+        raise HTTPException(503, "RECRUITER_KEY is not set on the server")
+    if not secrets.compare_digest(x_recruiter_key.encode(), settings.recruiter_key.encode()):
         raise HTTPException(401, "Invalid recruiter key")
 
 
 # ---------------------------------------------------------------- schemas
-class CriterionIn(BaseModel):
+class Input(BaseModel):
+    """Trims text before checking its length, so a name made of spaces is refused."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+
+class CriterionIn(Input):
     name: str = Field(min_length=2, max_length=80)
     description: str = Field(default="", max_length=400)
     weight: float = Field(default=1, ge=0.5, le=3)
 
 
-class InterviewIn(BaseModel):
+class InterviewIn(Input):
     title: str = Field(min_length=2, max_length=120)
     role_description: str = Field(default="", max_length=2000)
     duration_mins: int = Field(default=10, ge=3, le=30)
     criteria: list[CriterionIn] = Field(min_length=1, max_length=6)
 
 
-class PlanTopicIn(BaseModel):
+class PlanTopicIn(Input):
     criterion_id: str
     question: str = Field(min_length=5, max_length=400)
     probe_hints: list[str] = Field(default_factory=list, max_length=5)
 
 
-class StartIn(BaseModel):
+class StartIn(Input):
     name: str = Field(min_length=1, max_length=120)
     email: str = Field(default="", max_length=200)
     consent: bool
 
 
-class DecisionIn(BaseModel):
+class DecisionIn(Input):
     decision: str = Field(pattern="^(advance|reject|hold)$")
     note: str = Field(default="", max_length=1000)
 
@@ -187,9 +215,15 @@ async def update_plan(interview_id: str, plan: list[PlanTopicIn], db: AsyncSessi
     iv = await db.get(Interview, interview_id)
     if not iv:
         raise HTTPException(404, "Interview not found")
-    ids = {c["id"] for c in iv.criteria}
-    if {p.criterion_id for p in plan} - ids:
-        raise HTTPException(400, "Unknown criterion in plan")
+    if sorted(p.criterion_id for p in plan) != sorted(c["id"] for c in iv.criteria):
+        raise HTTPException(400, "The plan needs exactly one question per criterion")
+    started = (await db.execute(
+        select(func.count()).select_from(CandidateSession)
+        .where(CandidateSession.interview_id == interview_id, CandidateSession.started_at.is_not(None))
+    )).scalar_one()
+    if started:
+        raise HTTPException(409, "A candidate has already started, so the questions are fixed. "
+                                 "Create a new interview to ask different ones.")
     iv.plan = [p.model_dump() for p in plan]
     await db.commit()
     return _interview_out(iv)
@@ -281,8 +315,11 @@ async def ops(db: AsyncSession = Depends(get_db)):
     metrics = [m for m in metrics if _is_reply(m)]
     stages = [_stages(m) for m in metrics]
     status_counts = dict(
-        (await db.execute(select(CandidateSession.status, func.count()).group_by(
-            CandidateSession.status))).all()
+        (await db.execute(
+            select(CandidateSession.status, func.count())
+            .where(CandidateSession.created_at >= since)
+            .group_by(CandidateSession.status)
+        )).all()
     )
     event_counts = dict(
         (await db.execute(
@@ -292,12 +329,20 @@ async def ops(db: AsyncSession = Depends(get_db)):
         )).all()
     )
     eval_counts = dict(
-        (await db.execute(select(Evaluation.status, func.count()).group_by(Evaluation.status))).all()
+        (await db.execute(
+            select(Evaluation.status, func.count())
+            .where(Evaluation.updated_at >= since)
+            .group_by(Evaluation.status)
+        )).all()
     )
-    reviewed = (await db.execute(select(Evaluation.result))).scalars().all()
+    reviewed = (
+        await db.execute(select(Evaluation.result).where(Evaluation.updated_at >= since))
+    ).scalars().all()
     dropped = sum((r or {}).get("unverified_quotes_dropped", 0) for r in reviewed)
     human = sum(1 for r in reviewed if (r or {}).get("needs_human_review"))
-    turns_total = (await db.execute(select(func.count()).select_from(Turn))).scalar_one()
+    turns_total = (await db.execute(
+        select(func.count()).select_from(Turn).where(Turn.created_at >= since)
+    )).scalar_one()
     return {
         "live_interviews": live_count(),
         "sessions": status_counts,
@@ -349,6 +394,14 @@ async def start_session(interview_id: str, body: StartIn, db: AsyncSession = Dep
     iv = await db.get(Interview, interview_id)
     if not iv:
         raise HTTPException(404, "This interview link is not valid")
+    # The link is public and every interview spends speech and model quota.
+    recent = (await db.execute(
+        select(func.count()).select_from(CandidateSession)
+        .where(CandidateSession.interview_id == iv.id,
+               CandidateSession.created_at >= utcnow() - timedelta(minutes=1))
+    )).scalar_one()
+    if recent >= MAX_STARTS_PER_MINUTE:
+        raise HTTPException(429, "Many people are joining right now. Please try again in a minute.")
     s = CandidateSession(
         interview_id=iv.id,
         candidate_name=body.name.strip(),
@@ -365,7 +418,7 @@ async def start_session(interview_id: str, body: StartIn, db: AsyncSession = Dep
 @app.get("/api/public/sessions/{session_id}")
 async def public_session(session_id: str, token: str = Query(...), db: AsyncSession = Depends(get_db)):
     s = await db.get(CandidateSession, session_id)
-    if not s or s.token != token:
+    if not s or not secrets.compare_digest(s.token.encode(), token.encode()):
         raise HTTPException(404, "Session not found")
     iv = await db.get(Interview, s.interview_id)
     return {

@@ -8,7 +8,8 @@ client -> server
 server -> client
   binary : 16-bit little-endian mono PCM at 24 kHz (interviewer voice)
   text   : JSON events: {"type": "clear"} on barge-in (drop queued audio),
-           {"type": "bot_text"}, {"type": "transcript"}, {"type": "state"}, {"type": "ended"}
+           {"type": "bot_text"}, {"type": "transcript"}, {"type": "state"},
+           {"type": "latency"}, {"type": "error"}, {"type": "ended"}
 """
 
 import json

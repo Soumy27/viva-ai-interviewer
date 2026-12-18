@@ -57,6 +57,14 @@ class TranscriptTurnStop(BaseUserTurnStopStrategy):
         self._text = ""
         self._fresh = False
         self._timer: asyncio.Task | None = None
+        self._speech_start: float | None = None
+        self._spoken_secs = 0.0
+
+    def take_spoken_secs(self) -> float:
+        """Seconds of speech heard since the last call. An answer with plenty of speech and
+        no transcript was lost on the way; a cough is not worth mentioning."""
+        spoken, self._spoken_secs = self._spoken_secs, 0.0
+        return spoken
 
     @property
     def requires_vad(self) -> bool:
@@ -76,10 +84,14 @@ class TranscriptTurnStop(BaseUserTurnStopStrategy):
     async def process_frame(self, frame: Frame):
         if isinstance(frame, VADUserStartedSpeakingFrame):
             self._speaking, self._fresh = True, False
+            self._speech_start = frame.timestamp - frame.start_secs
             await self._cancel_timer()
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self._speaking, self._fresh = False, False
             self._speech_end = frame.timestamp - frame.stop_secs
+            if self._speech_start is not None:
+                self._spoken_secs += max(0.0, self._speech_end - self._speech_start)
+                self._speech_start = None
             await self._arm()
         elif isinstance(frame, TranscriptionFrame):
             self._text = f"{self._text} {frame.text}".strip()

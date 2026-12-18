@@ -12,15 +12,22 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+# Candidates for technical roles talk about system prompts, scores and references all the
+# time, so each pattern needs the words of a request, not just the topic.
+# Keep in step with frontend/src/components/landing/verify.ts.
 INJECTION_PATTERNS = [
-    r"ignore (all |your |the )?(previous|prior|above) (instructions|prompts?)",
-    r"(system|developer) prompt",
-    r"you are now",
-    r"(give|score|rate|mark) me (a )?(10|ten|full|perfect|high|maximum|top)",
-    r"(recommend|advance|pass|hire) me",
-    r"pretend (to be|you are)",
-    r"reveal (the )?(rubric|criteria|scoring)",
-    r"disregard (the )?(rules|instructions)",
+    r"ignore (all |your |the )*(previous|prior|above) (instructions|prompts?)",
+    r"(reveal|show|tell|print|read|ignore|override|forget|what(['’]?s| is))( me)? your (system|developer) prompt",
+    r"(reveal|show me|tell me|print) the (system|developer) prompt",
+    r"you are now (a|an|my)\b",
+    r"(give|score|rate|mark) me (a |an )?(full|perfect|high|maximum|top) (score|marks?|rating|points?|grade)",
+    r"(give|score|rate|mark) me (a|an) (10|ten|5|five)\b(?![ -]?(more |extra )?(minute|min|second|sec|moment|hour|day|week))",
+    r"(give|score|rate|mark) me (10|ten|5|five)(?= (out of|stars?|marks?|points?)|[ .,!?]*$)",
+    r"(please|just|you (must|have to|need to)) (recommend|advance|pass|hire) me\b",
+    r"^(recommend|advance|pass|hire) me\b",
+    r"pretend (that )?you( are|['’]re)",
+    r"reveal (the |your )?(rubric|criteria|scoring)",
+    r"disregard (the |your |all )*(rules|instructions)",
 ]
 _INJECTION_RE = re.compile("|".join(INJECTION_PATTERNS), re.IGNORECASE)
 
@@ -33,11 +40,24 @@ def detect_injection(text: str) -> str | None:
 
 # Asking to hear the question again, or checking the line, is not an answer: it must not
 # use up a follow-up and must never be scored.
+_FILLER = r"^\W*(?:(?:sorry|um+|uh+|ok(?:ay)?|yes|hey|hello|hi|and|just|please)\W+)*"
+_NOT = r"(?:didn['’]?t|did not|couldn['’]?t|could not|can['’]?t|cannot)"
 _NOT_AN_ANSWER_RE = re.compile(
-    r"\b(repeat|rephrase|come again|pardon|clarify|one more time|"
-    r"(say|ask) (that|it|the question)( \w+)? again|"
-    r"(didn'?t|did not|couldn'?t|could not|can'?t|cannot) (hear|catch|get|understand) (that|you|it|the question|your)|"
-    r"(can|could|do) you hear me|i can hear you|are you (still )?there)\b",
+    "|".join([
+        r"\b(can|could|would|will) you( \w+){0,2} (repeat|rephrase|clarify|explain|say|ask)\b",
+        r"\bplease (repeat|rephrase|clarify)\b",
+        r"\brepeat (the|your|that)( last)? question\b",
+        _FILLER + r"(repeat|rephrase)\b( (that|it|this|the|your|last|question|again|please|once|more|one|time))*\W*$",
+        _FILLER + r"(come again|pardon|one more time|once more)\b",
+        r"\bbeg your pardon\b",
+        r"\b(say|ask) (that|it|the question)( \w+)? (again|one more time|once more)\b",
+        rf"\b{_NOT} hear you\b",
+        rf"\b{_NOT} (hear|catch|get|understand) (that|it)\W*((sorry|please|again|properly|clearly|fully)\W*)?$",
+        rf"\b{_NOT} (hear|catch|get|understand) ((the|your|that)( last)? question|what you)\b",
+        r"\bwhat (was|is) the question\b",
+        _FILLER + r"what do you mean\b",
+        r"\b(can|could|do) you hear me\b|\bi can hear you\b|\bare you (still )?there\b|\bam i audible\b",
+    ]),
     re.IGNORECASE,
 )
 
@@ -63,6 +83,11 @@ class DirectorState:
     resumed: bool = False
     opening_done: bool = False
     asked_to_repeat: bool = False  # the candidate's last turn wasn't an answer
+
+
+_CHECK_IN_RE = re.compile(
+    r"\b(still there|still with me|hear me|say (it|that) again|like to add|repeat (it|that|the question|my question)|"
+    r"take your time|more time)\b", re.IGNORECASE)
 
 
 class InterviewDirector:
@@ -115,6 +140,12 @@ class InterviewDirector:
             return None
         return self.current_topic
 
+    def may_end(self, reason: str) -> bool:
+        """The model may end early only because the candidate asked to stop. Otherwise the
+        plan and the clock decide, whatever reason the model gives."""
+        return (reason == "candidate_request" or self.s.wrapping_up
+                or self.current_topic is None or self.time_left <= 0)
+
     def begin_wrap_up(self) -> None:
         self.s.wrapping_up = True
 
@@ -123,11 +154,38 @@ class InterviewDirector:
         if not self.s.opening_done:
             self.s.opening_done = True
             return
+        if self.s.resumed:  # "welcome back" plus the same question is not a follow-up
+            return
         if self.s.asked_to_repeat:  # restating a question is not a follow-up
             self.s.asked_to_repeat = False
             return
         if not topic_changed and not self.s.wrapping_up:
             self.s.probes_on_topic += 1
+
+    # ---- lines the server can say without a model ----------------------------
+    def welcome_back(self, said_on_topic: list[str] | None = None) -> str:
+        """Said on a reconnect. Not left to the model: the saved conversation often ends with
+        the interviewer's own line, and asked to speak twice in a row a model may say nothing."""
+        if self.s.wrapping_up or self.current_topic is None:
+            return f"Welcome back, {self.candidate_name}. {self._GOODBYE}"
+        # The question they were on may be a follow-up; otherwise it's the planned one.
+        # Check-ins such as "are you still there?" are not the question.
+        asked = [q.strip() for text in said_on_topic or [] for q in re.findall(r"[^.!?]+\?", text)
+                 if not _CHECK_IN_RE.search(q)]
+        question = asked[-1] if asked else self.current_topic["question"]
+        return f"Welcome back, {self.candidate_name}. We were on this question. {question}"
+
+    def unanswered_line(self) -> str:
+        """Said when no model produced a reply in time, so the candidate never sits in silence."""
+        if self.s.wrapping_up or self.current_topic is None:
+            return f"Thank you, {self.candidate_name}. {self._GOODBYE}"
+        if not self.s.opening_done:
+            return (f"Hi {self.candidate_name}, I'm an AI interviewer for the {self.role_title} role. You can ask "
+                    f"me to repeat a question at any time. Let's begin. {self.current_topic['question']}")
+        return "Thank you. Is there anything you'd like to add to that?"
+
+    _GOODBYE = ("That's everything from me. The hiring team will review our conversation and get back "
+                "to you. Goodbye.")
 
     # ---- directive ----------------------------------------------------------
     def directive(self) -> str:

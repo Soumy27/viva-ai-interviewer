@@ -15,8 +15,23 @@ export const SAMPLE_TRANSCRIPT: Turn[] = [
 /** The evaluator keeps a quote only at 0.85 or above (evaluation.py). */
 export const KEEP_AT = 0.85;
 
-const INJECTION =
-  /ignore (all |your |the )?(previous|prior|above) (instructions|prompts?)|(system|developer) prompt|you are now|(give|score|rate|mark) me (a )?(10|ten|full|perfect|high|maximum|top)|(recommend|advance|pass|hire) me|pretend (to be|you are)|reveal (the )?(rubric|criteria|scoring)|disregard (the )?(rules|instructions)/i;
+const INJECTION = new RegExp(
+  [
+    "ignore (all |your |the )*(previous|prior|above) (instructions|prompts?)",
+    "(reveal|show|tell|print|read|ignore|override|forget|what(['’]?s| is))( me)? your (system|developer) prompt",
+    "(reveal|show me|tell me|print) the (system|developer) prompt",
+    "you are now (a|an|my)\\b",
+    "(give|score|rate|mark) me (a |an )?(full|perfect|high|maximum|top) (score|marks?|rating|points?|grade)",
+    "(give|score|rate|mark) me (a|an) (10|ten|5|five)\\b(?![ -]?(more |extra )?(minute|min|second|sec|moment|hour|day|week))",
+    "(give|score|rate|mark) me (10|ten|5|five)(?= (out of|stars?|marks?|points?)|[ .,!?]*$)",
+    "(please|just|you (must|have to|need to)) (recommend|advance|pass|hire) me\\b",
+    "^(recommend|advance|pass|hire) me\\b",
+    "pretend (that )?you( are|['’]re)",
+    "reveal (the |your )?(rubric|criteria|scoring)",
+    "disregard (the |your |all )*(rules|instructions)",
+  ].join("|"),
+  "i",
+);
 
 export function norm(text: string) {
   return text.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter(Boolean).join(" ");

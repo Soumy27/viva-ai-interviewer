@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useStoredString } from "@/lib/useBrowser";
-import { api, fmtClock } from "@/lib/api";
+import { api, ApiError, fmtClock } from "@/lib/api";
 import type { StoredSession } from "@/lib/candidateStore";
 import { useInterview, type Caption, type Speaker } from "@/lib/useInterview";
 import { Wordmark } from "./Mark";
@@ -29,7 +29,8 @@ export function InterviewRoom({ sessionId }: { sessionId: string }) {
     }
   }, [raw]);
   const [info, setInfo] = useState<PublicSession | null>(null);
-  const [loadErr, setLoadErr] = useState("");
+  const [loadErr, setLoadErr] = useState<{ missing: boolean; message: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const token = stored?.token;
 
   useEffect(() => {
@@ -37,11 +38,13 @@ export function InterviewRoom({ sessionId }: { sessionId: string }) {
     let cancelled = false;
     api<PublicSession>(`/api/public/sessions/${sessionId}?token=${encodeURIComponent(token)}`)
       .then((d) => !cancelled && setInfo(d))
-      .catch((e) => !cancelled && setLoadErr(e.message));
+      .catch(
+        (e) => !cancelled && setLoadErr({ missing: e instanceof ApiError && e.status === 404, message: (e as Error).message }),
+      );
     return () => {
       cancelled = true;
     };
-  }, [sessionId, token]);
+  }, [sessionId, token, attempt]);
 
   if (stored === undefined || (stored && !info && !loadErr)) {
     return (
@@ -53,12 +56,31 @@ export function InterviewRoom({ sessionId }: { sessionId: string }) {
       </Frame>
     );
   }
+  if (stored && loadErr && !loadErr.missing) {
+    // The server is asleep or unreachable: the interview is fine, so never say it's gone.
+    return (
+      <Frame>
+        <div className="my-auto max-w-[480px]" role="alert">
+          <h1 className="text-[28px] font-semibold tracking-[-0.02em]">We can&apos;t reach the server</h1>
+          <p className="mt-3 text-muted">Your interview is saved. The server may be waking up, which can take a minute.</p>
+          <button
+            className="btn btn-primary mt-6"
+            onClick={() => {
+              setLoadErr(null);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      </Frame>
+    );
+  }
   if (!stored || loadErr) {
     return (
       <Frame>
         <Notice title="We can't find this interview on this device">
           Open the interview link the recruiter sent you, on the same browser you started with.
-          {loadErr && <span className="mt-2 block text-faint">{loadErr}</span>}
         </Notice>
       </Frame>
     );
@@ -98,7 +120,7 @@ function Room({ sessionId, token, info }: { sessionId: string; token: string; in
           </h1>
           <p className="mt-4 text-[16px] text-muted">
             {resuming
-              ? `You have about ${Math.max(1, Math.round(timeLeft / 60))} minutes left. The interviewer will pick up at the question you were on.`
+              ? `You have about ${timeLeft < 90 ? "a minute" : `${Math.round(timeLeft / 60)} minutes`} left. The interviewer will pick up at the question you were on.`
               : `When you press start, the AI interviewer will greet you and ask the first question. Speak naturally; it waits for you to finish.`}
           </p>
           {iv.error && (
@@ -151,7 +173,11 @@ function Room({ sessionId, token, info }: { sessionId: string; token: string; in
       <div className="mt-6 grid flex-1 gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <section className="card flex min-h-[340px] min-w-0 flex-col p-5 sm:p-7" aria-label="Interviewer">
           <div className="flex items-baseline justify-between gap-4">
-            <SpeakerState speaker={connecting ? "thinking" : iv.speaker} connecting={connecting} muted={iv.muted} />
+            {iv.phase === "error" ? (
+              <p className="text-[16px] font-medium">Not connected</p>
+            ) : (
+              <SpeakerState speaker={connecting ? "thinking" : iv.speaker} connecting={connecting} muted={iv.muted} />
+            )}
             <Progress index={topicIdx} count={topicCount} name={iv.live?.topic_name ?? null} wrapping={iv.live?.wrapping_up} />
           </div>
 
@@ -160,10 +186,18 @@ function Room({ sessionId, token, info }: { sessionId: string; token: string; in
           <LastLine captions={iv.captions} />
 
           <div className="mt-auto flex flex-wrap items-center gap-3 pt-6">
-            <button className="btn btn-secondary" onClick={iv.toggleMute} aria-pressed={iv.muted}>
-              {iv.muted ? "Unmute microphone" : "Mute microphone"}
-            </button>
-            <LeaveButton onLeave={iv.leave} />
+            {iv.phase === "error" ? (
+              <button className="btn btn-primary" onClick={() => window.location.reload()}>
+                Reload and continue here
+              </button>
+            ) : (
+              <>
+                <button className="btn btn-secondary" onClick={iv.toggleMute} aria-pressed={iv.muted}>
+                  {iv.muted ? "Unmute microphone" : "Mute microphone"}
+                </button>
+                <LeaveButton onLeave={iv.leave} />
+              </>
+            )}
             {iv.lastLatency != null && (
               <span className="num ml-auto text-[12px] text-faint" title="Time from when you stopped talking to the interviewer's first word">
                 Response time {Math.round(iv.lastLatency * 1000)} ms
@@ -175,7 +209,7 @@ function Room({ sessionId, token, info }: { sessionId: string; token: string; in
         <Transcript captions={iv.captions} />
       </div>
       <p className="mt-4 text-[12px] text-faint">
-        You&apos;re speaking with an AI interviewer. The conversation is recorded and transcribed for the hiring team.
+        You&apos;re speaking with an AI interviewer. What you say is transcribed for the hiring team; the audio isn&apos;t stored.
       </p>
     </div>
     </div>
@@ -367,11 +401,7 @@ function LeaveButton({ onLeave }: { onLeave: () => void }) {
       </button>
       <button
         className="btn btn-primary h-8 px-3"
-        onClick={() => {
-          onLeave();
-          // Give the server a moment to close the session, then show the finished page.
-          setTimeout(() => window.location.reload(), 600);
-        }}
+        onClick={onLeave}
       >
         End interview
       </button>

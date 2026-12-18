@@ -70,7 +70,11 @@ export function SessionReview({ id }: { id: string }) {
                   <div key={c.id} className="card p-5">
                     <p className="font-medium">{c.name}</p>
                     <p className="mt-1 text-[13px] text-faint">
-                      {data.status === "completed" ? "Waiting for the evaluation." : "Scored when the interview ends."}
+                      {data.status === "completed"
+                        ? "Waiting for the evaluation."
+                        : data.status === "abandoned"
+                          ? "Not scored."
+                          : "Scored when the interview ends."}
                     </p>
                   </div>
                 ))}
@@ -98,7 +102,11 @@ function Finding({ data, result, onRetry }: { data: SessionDetail; result: EvalR
   if (data.status !== "completed")
     return (
       <p className="mt-6 text-[15px] text-muted">
-        {data.status === "in_progress" ? "This interview is still running. Scores appear when it ends." : "The candidate hasn't started yet."}
+        {data.status === "in_progress"
+          ? "This interview is still running. Scores appear when it ends."
+          : data.status === "abandoned"
+            ? "The candidate left without answering anything, so there is nothing to score. Consider inviting them back."
+            : "The candidate hasn't started yet."}
       </p>
     );
   if (!ev || ev.status === "pending" || ev.status === "running")
@@ -114,14 +122,9 @@ function Finding({ data, result, onRetry }: { data: SessionDetail; result: EvalR
     );
   if (ev.status === "failed")
     return (
-      <div className="mt-6">
-        <ErrorNote
-          message={`The evaluation failed: ${ev.error || "unknown error"}`}
-          onRetry={async () => {
-            await api(`/api/sessions/${data.id}/evaluate`, { method: "POST", recruiter: true });
-            onRetry();
-          }}
-        />
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <ErrorNote message={`The evaluation failed: ${ev.error || "unknown error"}`} />
+        <ScoreAgain id={data.id} onDone={onRetry} label="Try again" />
       </div>
     );
   const r = result!;
@@ -294,9 +297,12 @@ const EVENT_LABEL: Record<string, string> = {
   connect: "Joined",
   reconnect: "Reconnected",
   disconnect: "Connection dropped",
+  left: "Candidate left",
   barge_in: "Candidate interrupted",
   idle_nudge: "Long silence, interviewer checked in",
   injection_attempt: "Tried to instruct the AI",
+  lost_answer: "Speech wasn't transcribed, asked to repeat",
+  no_reply: "No model answered, the server kept the interview going",
   llm_failover: "Model busy, switched to backup model",
   evaluation_retry: "Evaluation restarted after a server restart",
   time_up_wrap: "Time budget reached",
@@ -412,6 +418,7 @@ function Record({ data, onRescored }: { data: SessionDetail; onRescored: () => v
       {data.evaluation?.status === "done" && (
         <div className="mt-4">
           {/* keyed by time, so the button is ready again once the new scores are in */}
+          {data.evaluation.error && <p className="mb-2 text-[var(--warn)] [overflow-wrap:anywhere]">{data.evaluation.error}</p>}
           <ScoreAgain key={data.evaluation.updated_at} id={data.id} onDone={onRescored} label="Score again" />
         </div>
       )}

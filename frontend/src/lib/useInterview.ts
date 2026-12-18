@@ -17,7 +17,8 @@ export type LiveState = {
 
 // 1011 (server error) is not here on purpose: a crash or a database blip during a reconnect
 // should be retried like any other drop.
-const FATAL_CODES = new Set([4401, 4410]);
+const REPLACED = 4409; // opened in another tab; reconnecting would throw that tab out again
+const FATAL_CODES = new Set([4401, REPLACED, 4410]);
 const MAX_RECONNECT_MS = 90_000;
 
 export function useInterview(sessionId: string, token: string) {
@@ -117,6 +118,25 @@ export function useInterview(sessionId: string, token: string) {
     [pushCaption],
   );
 
+  /** Let go of the microphone (and the browser's recording light). Playback keeps going. */
+  const stopMic = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    micNodeRef.current?.disconnect();
+    micNodeRef.current = null;
+    micLevelRef.current = 0;
+  }, []);
+
+  useEffect(() => {
+    if (phase === "ended" || phase === "error") stopMic();
+    if (phase === "error") {
+      // Don't keep talking over the tab that took over. (After "ended" the goodbye finishes.)
+      playerRef.current?.port.postMessage("clear");
+      ctxRef.current?.suspend().catch(() => {});
+      botLevelRef.current = 0;
+    }
+  }, [phase, stopMic]);
+
   const connect = useCallback(() => {
     if (endedRef.current) return;
     const ws = new WebSocket(wsUrl(`/ws/interview/${sessionId}?token=${encodeURIComponent(token)}`));
@@ -125,12 +145,15 @@ export function useInterview(sessionId: string, token: string) {
     let ping: ReturnType<typeof setInterval> | undefined;
 
     ws.onopen = () => {
-      retryRef.current = { attempt: 0, since: 0 };
       setPhase("live");
       setError("");
       ping = setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 10_000);
     };
     ws.onmessage = (e) => {
+      // Only a server that talks counts as recovered: one that accepts and then fails must
+      // still back off and, in the end, give up.
+      retryRef.current.attempt = 0;
+      retryRef.current.since = 0;
       if (typeof e.data === "string") handleMessage(e.data);
       else playerRef.current?.port.postMessage(e.data, [e.data]);
     };
@@ -144,7 +167,11 @@ export function useInterview(sessionId: string, token: string) {
         endedRef.current = true;
         if (e.code === 4410) setPhase("ended");
         else {
-          setError(e.reason || "This interview session is not valid.");
+          setError(
+            e.code === REPLACED
+              ? "This interview is open in another tab or window. Continue there, or reload this page to continue here."
+              : "This interview session is not valid. Open the link the recruiter sent you again.",
+          );
           setPhase("error");
         }
         return;
@@ -172,6 +199,13 @@ export function useInterview(sessionId: string, token: string) {
   const start = useCallback(async () => {
     setPhase("starting");
     setError("");
+    // A second try after an error starts clean.
+    endedRef.current = false;
+    retryRef.current.attempt = 0;
+    retryRef.current.since = 0;
+    stopMic();
+    ctxRef.current?.close().catch(() => {});
+    ctxRef.current = null;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
@@ -214,7 +248,7 @@ export function useInterview(sessionId: string, token: string) {
       );
       setPhase("error");
     }
-  }, [connect]);
+  }, [connect, stopMic]);
 
   const toggleMute = useCallback(() => {
     mutedRef.current = !mutedRef.current;
@@ -227,6 +261,9 @@ export function useInterview(sessionId: string, token: string) {
     // Tell the server this was on purpose, so it closes the session instead of waiting for a reconnect.
     if (ws?.readyState === 1) ws.send('{"type":"leave"}');
     ws?.close(1000, "candidate left");
+    clearTimeout(retryRef.current.timer);
+    playerRef.current?.port.postMessage("clear");
+    setPhase("ended");
   }, []);
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-"""Groq: a free, fast backup LLM for when every Gemini model is busy or out of quota.
+"""Groq: the first model for live replies, and the last backup for scoring and planning.
 
 Groq serves open models through an OpenAI-compatible API, so the live interviewer
 uses Pipecat's GroqLLMService and the evaluator uses the plain OpenAI client.

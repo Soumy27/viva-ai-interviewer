@@ -18,8 +18,8 @@ class Settings(BaseSettings):
     llm_fallback_models: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
     eval_model: str = "gemini-3.8-flash"
     eval_fallback_model: str = "gemini-2.5-flash,gemini-3.5-flash-lite,gemini-3.6-flash"
-    # Groq (free tier): last backup for live turns, evaluation and planning, after every
-    # Gemini model. Off when the key is empty.
+    # Groq (free tier): first for live replies (see live_llm_order), last backup for
+    # evaluation and planning. Off when the key is empty.
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
     groq_reasoning_effort: str = "low"  # keep thinking short: the candidate is waiting
@@ -54,6 +54,13 @@ class Settings(BaseSettings):
         if "?" in url:
             url = url.split("?", 1)[0]
         return url
+
+    @property
+    def recruiter_key_ok(self) -> bool:
+        """False when the team key was never set. Local SQLite may use the default;
+        a server on a real database must not be open to anyone who reads this file."""
+        key = self.recruiter_key.strip()
+        return bool(key) and (key != "change-me" or self.db_url.startswith("sqlite"))
 
     @property
     def db_needs_ssl(self) -> bool:

@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from fastapi import WebSocket
@@ -21,6 +23,8 @@ from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     EndFrame,
     Frame,
     FunctionCallResultProperties,
@@ -29,6 +33,7 @@ from pipecat.frames.frames import (
     LLMTextFrame,
     OutputTransportMessageUrgentFrame,
     TTSSpeakFrame,
+    UserStartedSpeakingFrame,
 )
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
 from pipecat.pipeline.llm_switcher import LLMSwitcher
@@ -73,8 +78,6 @@ from .turns import TranscriptTurnStop
 
 settings = get_settings()
 
-# session_id -> worker, so a second tab or a refresh replaces the old connection
-# instead of two interviewers talking at once. (Multi-instance: a Redis lease.)
 
 class SwitchWhenBusy(ServiceSwitcherStrategyFailover):
     """Fail over on overload, rate limits, timeouts and outages, not only on permanent errors.
@@ -110,8 +113,41 @@ class SwitchWhenBusy(ServiceSwitcherStrategyFailover):
         return None
 
 
-_live: dict[str, PipelineWorker] = {}
+@dataclass
+class LiveCall:
+    worker: PipelineWorker
+    websocket: WebSocket
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+# session_id -> call, so a second tab or a refresh replaces the old connection
+# instead of two interviewers talking at once. (Multi-instance: a Redis lease.)
+_live: dict[str, LiveCall] = {}
 _live_lock = asyncio.Lock()
+
+REPLACED = 4409  # close code: this interview was opened somewhere else; don't reconnect
+
+
+async def replace_live_call(session_id: str) -> None:
+    """End any older connection for this session and wait until its state is saved.
+
+    The old page is told why. With an ordinary close code it would reconnect, replace the
+    new page, which would reconnect in turn, and so on.
+    """
+    async with _live_lock:
+        old = _live.pop(session_id, None)
+    if old is None:
+        return
+    try:
+        # A dead network can keep a socket from ever finishing its close.
+        await asyncio.wait_for(old.websocket.close(code=REPLACED, reason="opened in another tab"), 2)
+    except Exception:  # already closed: an ordinary refresh
+        pass
+    await old.worker.cancel(reason="replaced by a new connection")
+    try:
+        await asyncio.wait_for(old.finished.wait(), 5)
+    except TimeoutError:
+        logger.warning(f"[{session_id}] the replaced connection is slow to finish")
 
 
 def live_count() -> int:
@@ -127,17 +163,35 @@ async def log_event(session_id: str, type_: str, **detail) -> None:
         logger.warning(f"event log failed: {e}")
 
 
-class StateSync(FrameProcessor):
-    """Rewrites the system message from the director right before each model call."""
+# The candidate has waited this long for a reply: every model failed, or one answered with
+# nothing. Longer than one model timing out (10 s) and the next one answering.
+NO_REPLY_SECS = 15.0
 
-    def __init__(self, refresh):
+# Speech shorter than this with no transcript is taken as a cough or background noise.
+LOST_ANSWER_SECS = 1.0
+
+
+class StateSync(FrameProcessor):
+    """Rewrites the system message from the director right before each model call, and
+    keeps track of whose turn it is to speak."""
+
+    def __init__(self, refresh, state: dict):
         super().__init__()
         self._refresh = refresh
+        self._state = state
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, LLMContextFrame):
             self._refresh()
+            self._state["candidates_turn"] = False
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            self._state.update(waiting_since=None, candidates_turn=False)
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._state["candidates_turn"] = True
+        elif isinstance(frame, UserStartedSpeakingFrame):
+            # Someone who speaks over the interviewer is not answering yet.
+            self._state.update(waiting_since=None, was_answering=self._state["candidates_turn"])
         await self.push_frame(frame, direction)
 
 
@@ -214,9 +268,15 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
 
     async with SessionLocal() as db:
         sess = await db.get(CandidateSession, session_id)
-        if not sess or sess.token != token:
+        if not sess or not secrets.compare_digest(sess.token.encode(), token.encode()):
             await websocket.close(code=4401, reason="invalid session")
             return
+
+    # Before reading the state below, so the old connection's last save is included.
+    await replace_live_call(session_id)
+
+    async with SessionLocal() as db:
+        sess = await db.get(CandidateSession, session_id)
         if sess.status in ("completed", "abandoned"):
             await websocket.send_json({"type": "ended", "reason": sess.end_reason or "completed"})
             await websocket.close(code=4410, reason="interview finished")
@@ -233,12 +293,6 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
             sess.started_at = utcnow()
         await db.commit()
         candidate_name = sess.candidate_name
-
-    # Replace any older live connection for this session (refresh / second tab).
-    async with _live_lock:
-        old = _live.pop(session_id, None)
-    if old is not None:
-        await old.cancel(reason="replaced by a new connection")
 
     director = InterviewDirector(
         role_title=interview.title,
@@ -259,7 +313,7 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
             opening_done=resumed,
         ),
     )
-    turn_idx = len(prior)
+    turn_idx = prior[-1].idx + 1 if prior else 0
 
     # ---- context ---------------------------------------------------------
     messages = [{"role": "system", "content": director.system_prompt()}]
@@ -322,26 +376,40 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
         ),
     )
 
+    turn_stop = TranscriptTurnStop(
+        silence_secs=settings.turn_silence_secs,
+        unfinished_secs=settings.turn_unfinished_secs,
+    )
     aggregators = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
             vad_analyzer=SileroVADAnalyzer(),
-            user_turn_strategies=UserTurnStrategies(
-                stop=[TranscriptTurnStop(
-                    silence_secs=settings.turn_silence_secs,
-                    unfinished_secs=settings.turn_unfinished_secs,
-                )]
-            ),
+            user_turn_strategies=UserTurnStrategies(stop=[turn_stop]),
+            # Speech with no transcript ends here (Pipecat's default is 5 s). Must stay
+            # longer than the wait for the rest of an unfinished sentence.
+            user_turn_stop_timeout=settings.turn_unfinished_secs + 1.3,
             user_idle_timeout=14.0,
         ),
     )
+
+    state = {
+        "topic_changed": False,
+        "ending": False,
+        "finalized": False,
+        "idle_nudges": 0,
+        "waiting_since": None,  # when the candidate started waiting for a reply
+        "candidates_turn": False,  # the interviewer has finished speaking
+        "was_answering": False,  # the candidate's latest speech began on their own turn
+        "connected_at": time.monotonic(),
+        "clock_base": director.s.active_secs,
+    }
 
     pipeline = Pipeline(
         [
             transport.input(),
             stt,
             aggregators.user(),
-            StateSync(refresh_system_prompt),
+            StateSync(refresh_system_prompt, state),
             llm,
             SpeechCleaner(),
             tts,
@@ -363,15 +431,6 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
         idle_timeout_secs=180,
         cancel_runner_on_idle_timeout=False,
     )
-
-    state = {
-        "topic_changed": False,
-        "ending": False,
-        "finalized": False,
-        "idle_nudges": 0,
-        "connected_at": time.monotonic(),
-        "clock_base": director.s.active_secs,
-    }
 
     def tick_clock() -> None:
         director.s.active_secs = state["clock_base"] + (time.monotonic() - state["connected_at"])
@@ -412,11 +471,14 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
     async def save_turn(role: str, text: str, interrupted: bool = False) -> None:
         nonlocal turn_idx
         tick_clock()
+        # Taken before the first await: both speakers' turns can be saved at the same time,
+        # and evidence is cited by this number, so two turns must never share one.
+        idx, turn_idx = turn_idx, turn_idx + 1
         async with SessionLocal() as db:
             db.add(
                 Turn(
                     session_id=session_id,
-                    idx=turn_idx,
+                    idx=idx,
                     role=role,
                     text=text,
                     topic_index=min(director.s.topic_index, max(0, director.n_topics - 1)),
@@ -425,7 +487,6 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
                 )
             )
             await db.commit()
-        turn_idx += 1
 
     async def finalize(reason: str) -> None:
         if state["finalized"]:
@@ -452,6 +513,11 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
         await params.llm.push_frame(TTSSpeakFrame(f"{opener} {topic['question']}".strip()))
 
     async def next_topic(params: FunctionCallParams):
+        if director.s.wrapping_up:  # no new questions once the interview is closing
+            await params.result_callback(
+                {"status": "closing", "instruction": "Thank the candidate and say goodbye now."}
+            )
+            return
         if state["topic_changed"] and director.current_topic is not None:
             # The candidate kept talking before the last question was spoken. They never
             # heard it, so it can't be finished: ask it now instead of skipping a topic.
@@ -487,6 +553,10 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
 
     async def end_interview(params: FunctionCallParams):
         reason = (params.arguments or {}).get("reason", "completed")
+        if not director.may_end(reason):
+            logger.info(f"[{session_id}] model tried to end early ({reason}); moving to the next topic")
+            await next_topic(params)  # closes by itself after the last topic
+            return
         director.begin_wrap_up()
         state["end_reason"] = reason
         refresh_system_prompt()
@@ -509,11 +579,20 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
     @aggregators.user().event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(aggregator, strategy, message):
         text = (getattr(message, "content", "") or "").strip()
+        spoken = turn_stop.take_spoken_secs()
         if not text:
+            # Speech that cut the interviewer off is picked up by Pipecat, through the model.
+            # An answer that speech-to-text lost is ours: say so instead of leaving a silence.
+            state["waiting_since"] = None if state["was_answering"] else time.monotonic()
+            if state["was_answering"] and spoken >= LOST_ANSWER_SECS and not state["finalized"]:
+                director.s.asked_to_repeat = True
+                await log_event(session_id, "lost_answer", spoken_secs=round(spoken, 1))
+                await worker.queue_frame(TTSSpeakFrame("Sorry, I didn't catch that. Could you say it again?"))
             return
         director.s.resumed = False
         director.s.asked_to_repeat = is_not_an_answer(text)
         state["idle_nudges"] = 0
+        state["waiting_since"] = time.monotonic()
         await save_turn("candidate", text)
         await send({"type": "transcript", "role": "candidate", "text": text})
         hit = detect_injection(text)
@@ -544,6 +623,7 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
         if state["finalized"] or state["idle_nudges"] >= 2:
             return
         state["idle_nudges"] += 1
+        director.s.asked_to_repeat = True  # "are you still there?" is not a follow-up either
         await log_event(session_id, "idle_nudge", n=state["idle_nudges"])
         context.add_message(
             {
@@ -552,6 +632,7 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
                 "check if they are still there or need the question repeated. One sentence.]",
             }
         )
+        state["waiting_since"] = time.monotonic()
         await worker.queue_frame(LLMRunFrame())
 
     @latency.event_handler("on_latency_breakdown")
@@ -589,6 +670,12 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
         await log_event(session_id, "reconnect" if resumed else "connect",
                         at=round(director.s.active_secs, 1))
         await send(state_msg())
+        state["waiting_since"] = time.monotonic()
+        if resumed:
+            said = [t.text for t in prior if t.role == "interviewer" and not t.interrupted
+                    and t.topic_index == director.s.topic_index]
+            await worker.queue_frame(TTSSpeakFrame(director.welcome_back(said)))
+            return
         refresh_system_prompt()
         await worker.queue_frame(LLMRunFrame())
 
@@ -624,6 +711,13 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
             tick_clock()
             await persist()
             await send(state_msg())
+            waiting = state["waiting_since"]
+            if waiting is not None and time.monotonic() - waiting > NO_REPLY_SECS:
+                state["waiting_since"] = None
+                director.s.asked_to_repeat = director.s.opening_done  # not a follow-up
+                logger.error(f"[{session_id}] no reply for {NO_REPLY_SECS:.0f} s; the server speaks instead")
+                await log_event(session_id, "no_reply", at=round(director.s.active_secs, 1))
+                await worker.queue_frame(TTSSpeakFrame(director.unanswered_line()))
             over = -director.time_left
             if over > 0 and not director.s.wrapping_up and not forced:
                 forced = True
@@ -635,8 +729,9 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
                 await finalize("time_budget_hard_stop")
                 return
 
+    call = LiveCall(worker, websocket)
     async with _live_lock:
-        _live[session_id] = worker
+        _live[session_id] = call
     clock = asyncio.create_task(clock_loop())
     try:
         runner = PipelineRunner(handle_sigint=False)
@@ -647,13 +742,14 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
     finally:
         clock.cancel()
         async with _live_lock:
-            if _live.get(session_id) is worker:
+            if _live.get(session_id) is call:
                 _live.pop(session_id, None)
         if not state["finalized"]:
             try:
                 await persist()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(f"[{session_id}] last save failed: {e}")
+        call.finished.set()
 
 
 def warm_up() -> None:
@@ -665,33 +761,43 @@ def warm_up() -> None:
     SileroVADAnalyzer()
 
 
+async def close_abandoned() -> list[str]:
+    """Close sessions nobody came back to. Returns the ones with answers to evaluate."""
+    cutoff = datetime.now(timezone.utc).timestamp() - settings.reconnect_window_secs
+    to_score: list[str] = []
+    async with SessionLocal() as db:
+        rows = (
+            await db.execute(select(CandidateSession).where(CandidateSession.status == "in_progress"))
+        ).scalars().all()
+        for s in rows:
+            if s.id in _live or not s.last_seen_at:
+                continue
+            seen = s.last_seen_at
+            if seen.tzinfo is None:
+                seen = seen.replace(tzinfo=timezone.utc)
+            if seen.timestamp() >= cutoff:
+                continue
+            answered = (await db.execute(
+                select(func.count()).select_from(Turn)
+                .where(Turn.session_id == s.id, Turn.role == "candidate")
+            )).scalar_one()
+            s.status = "completed" if answered else "abandoned"
+            s.end_reason = "connection_lost"
+            s.ended_at = utcnow()
+            if answered:
+                to_score.append(s.id)
+        await db.commit()
+    return to_score
+
+
 async def last_seen_sweep() -> None:
-    """Mark sessions abandoned when nobody came back within the reconnect window."""
+    """Close sessions when nobody came back within the reconnect window."""
     while True:
         await asyncio.sleep(60)
         try:
-            cutoff = datetime.now(timezone.utc).timestamp() - settings.reconnect_window_secs
-            async with SessionLocal() as db:
-                rows = (
-                    await db.execute(
-                        select(CandidateSession).where(CandidateSession.status == "in_progress")
-                    )
-                ).scalars().all()
-                for s in rows:
-                    if s.id in _live or not s.last_seen_at:
-                        continue
-                    seen = s.last_seen_at
-                    if seen.tzinfo is None:
-                        seen = seen.replace(tzinfo=timezone.utc)
-                    if seen.timestamp() < cutoff:
-                        n = (await db.execute(
-                            select(func.count()).select_from(Turn).where(Turn.session_id == s.id)
-                        )).scalar_one()
-                        s.status = "completed" if n > 2 else "abandoned"
-                        s.end_reason = "connection_lost"
-                        s.ended_at = utcnow()
-                        if n > 2:
-                            schedule_evaluation(s.id)
-                await db.commit()
+            # Scored only once the reason is saved: without "connection_lost" the evaluator
+            # could read a dropped call as a finished, weak interview.
+            for session_id in await close_abandoned():
+                schedule_evaluation(session_id)
         except Exception as e:
             logger.warning(f"sweep failed: {e}")

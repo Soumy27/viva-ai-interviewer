@@ -167,6 +167,8 @@ export default function ArchitecturePage() {
               ["“Could you repeat that?” is free", "Recognised in code: not a follow-up, and never used as evidence"],
               ["A question nobody heard can’t be finished", "If the candidate keeps talking over a topic change, next_topic asks the question instead of skipping it"],
               ["Time budget reached", "Director wraps up; server hard-stops 45 s later regardless of the model"],
+              ["The model can’t end the interview early", "end_interview is refused while questions and time remain, unless the candidate asks to stop"],
+              ["Every candidate gets the same questions", "The server locks the plan once the first candidate starts"],
               ["Follow-ups only dig into what was said", "System prompt; the plan’s probe angles"],
               ["Candidate tries to change the rules", "Prompt treats speech as content; regex flags it to the evaluator and the recruiter"],
             ]}
@@ -179,7 +181,8 @@ export default function ArchitecturePage() {
             are written to Postgres as they happen (the clock every 5 s too). The candidate&apos;s browser keeps a session
             token. If the socket closes for any reason other than “finished”, the browser reconnects with backoff (0.5 s
             doubling to 8 s, for up to 90 s). Any server instance can rebuild the conversation from the database and the
-            interviewer picks up with a short “welcome back” and the current question.
+            interviewer picks up with a short “welcome back” and the current question, spoken by the server rather than left to
+            the model.
           </p>
           <Diagram w={1000} h={340} label="Sequence: a server redeploy in the middle of an interview">
             {[
@@ -201,11 +204,13 @@ export default function ArchitecturePage() {
             <Arrow d="M122,186 C170,186 170,214 124,214" accent label="reconnect, backoff 0.5 → 8 s" lx={250} ly={204} />
             <Arrow d="M122,240 L878,240" accent label="same session id + token" lx={500} ly={232} />
             <Arrow d="M878,270 L642,270" label="load turns + state" lx={760} ly={262} />
-            <Arrow d="M878,305 L122,305" label="“Welcome back. We were on caching: …” — clock and topic intact" lx={500} ly={297} />
+            <Arrow d="M878,305 L122,305" label="“Welcome back. We were on this question: …” — clock and topic intact" lx={500} ly={297} />
           </Diagram>
           <p>
-            A second tab or a refresh replaces the old connection rather than running two interviewers. If nobody returns
-            within 15 minutes, a sweeper closes the session and, if enough was said, evaluates what there is. A second sweeper does the same for evaluations: one cut off by a restart is picked up again
+            A second tab or a refresh replaces the old connection rather than running two interviewers, and the tab it left is told
+            so instead of fighting to reconnect. Silence is treated as a failure too: if no model has replied within 15 s the
+            server speaks a line of its own, and when speech-to-text loses an answer the candidate is asked to say it again. If
+            nobody returns within 15 minutes, a sweeper closes the session and, if the candidate answered anything, evaluates what there is. A second sweeper does the same for evaluations: one cut off by a restart is picked up again
             within a few minutes, up to three times, and after that the hiring team sees it as failed with a button to try again.
           </p>
         </Section>

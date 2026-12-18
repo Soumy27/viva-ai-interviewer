@@ -97,7 +97,7 @@ export function NewInterview() {
               Length
             </label>
             <select id="dur" className="field" value={duration} onChange={(e) => setDuration(Number(e.target.value))}>
-              {[5, 8, 10, 12, 15, 20].map((m) => (
+              {[3, 5, 8, 10, 12, 15, 20].map((m) => (
                 <option key={m} value={m}>
                   {m} minutes
                 </option>

@@ -74,7 +74,7 @@ export function InterviewDetailView({ id }: { id: string }) {
 function ShareLink({ id }: { id: string }) {
   const origin = useBrowserValue(() => window.location.origin);
   const url = origin ? `${origin}/i/${id}` : "";
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"" | "Copied" | "Select and copy it">("");
   return (
     <div className="card mt-6 flex flex-wrap items-center gap-3 p-4">
       <div className="min-w-0 flex-1">
@@ -84,12 +84,16 @@ function ShareLink({ id }: { id: string }) {
       <button
         className="btn btn-primary"
         onClick={async () => {
-          await navigator.clipboard.writeText(url);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1800);
+          try {
+            await navigator.clipboard.writeText(url);
+            setCopied("Copied");
+          } catch {
+            setCopied("Select and copy it"); // the browser refused clipboard access
+          }
+          setTimeout(() => setCopied(""), 1800);
         }}
       >
-        {copied ? "Copied" : "Copy link"}
+        {copied || "Copy link"}
       </button>
       <a href={url} target="_blank" rel="noreferrer" className="btn btn-secondary">
         Open as candidate
@@ -158,6 +162,7 @@ function Questions({ data, onSaved }: { data: InterviewDetail; onSaved: (p: Plan
   const [plan, setPlan] = useState<PlanTopic[]>(data.plan);
   const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [err, setErr] = useState("");
+  const locked = data.sessions.some((s) => s.status !== "consented"); // the server enforces this too
   const dirty = JSON.stringify(plan) !== JSON.stringify(data.plan);
   const crit = Object.fromEntries(data.criteria.map((c) => [c.id, c]));
 
@@ -182,7 +187,10 @@ function Questions({ data, onSaved }: { data: InterviewDetail; onSaved: (p: Plan
     <div>
       <p className="max-w-[70ch] text-muted">
         Every candidate is asked these questions in this order. The interviewer may ask up to two follow-ups per topic, only
-        about what the candidate already said. Changes apply to interviews that start after you save.
+        about what the candidate already said.{" "}
+        {locked
+          ? "A candidate has already started, so the questions are fixed. Create a new interview to ask different ones."
+          : "You can edit them until the first candidate starts."}
       </p>
       <ol className="mt-6 flex flex-col gap-4">
         {plan.map((t, i) => {
@@ -204,6 +212,7 @@ function Questions({ data, onSaved }: { data: InterviewDetail; onSaved: (p: Plan
                 className="field"
                 rows={2}
                 value={t.question}
+                readOnly={locked}
                 maxLength={400}
                 onChange={(e) => setPlan((p) => p.map((x, j) => (j === i ? { ...x, question: e.target.value } : x)))}
               />
@@ -217,7 +226,7 @@ function Questions({ data, onSaved }: { data: InterviewDetail; onSaved: (p: Plan
           );
         })}
       </ol>
-      <div className="mt-5 flex items-center gap-3">
+      <div className={`mt-5 items-center gap-3 ${locked ? "hidden" : "flex"}`}>
         <button className="btn btn-primary" disabled={!dirty || state === "saving"} onClick={save}>
           {state === "saving" ? "Saving…" : state === "saved" ? "Saved" : "Save questions"}
         </button>

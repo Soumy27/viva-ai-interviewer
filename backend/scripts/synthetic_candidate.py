@@ -136,7 +136,10 @@ class Candidate:
 
     async def listen(self):
         """Wait until the interviewer has finished speaking."""
+        give_up = time.perf_counter() + 60
         while not self.ended.is_set():
+            if time.perf_counter() > max(give_up, self.playing_until + 1):
+                raise SystemExit("The interviewer said nothing for 60 s")
             if self.playing_until and time.perf_counter() > self.playing_until + 0.5:
                 return
             await asyncio.sleep(0.05)

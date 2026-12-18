@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from app.director import DirectorState, InterviewDirector, detect_injection
 from app.evaluation import CriterionScore, EvalOutput, Evidence, band, merge_and_verify, verify_quote
 
@@ -38,6 +40,14 @@ def test_advance_and_wrap_up():
     assert d.s.probes_on_topic == 0
     assert d.advance("partial") is None
     assert d.s.wrapping_up and "CLOSE THE INTERVIEW" in d.directive()
+
+
+def test_the_model_cannot_end_an_interview_early():
+    d = director(opening_done=True)
+    assert not d.may_end("completed") and not d.may_end("time_budget")
+    assert d.may_end("candidate_request")
+    d.s.active_secs = 600
+    assert d.may_end("time_budget")
 
 
 def test_resume_and_time_up():
@@ -89,3 +99,32 @@ def test_band():
     assert band(None, 1) == "insufficient_evidence"
     assert band(4.2, 1) == "strong_advance"
     assert band(2.0, 1) == "reject"
+
+
+def test_the_server_can_always_say_something_itself():
+    d = director()
+    assert "Q1?" in d.unanswered_line() and "AI interviewer" in d.unanswered_line()
+    d.s.opening_done = True
+    assert "anything you'd like to add" in d.unanswered_line()
+    assert d.welcome_back().endswith("Q1?")
+    assert d.welcome_back(["Got it. How did you test that?"]).endswith("How did you test that?")
+    after_silence = ["How did you test that?", "Are you still there, or would you like me to repeat the question?",
+                     "Sorry, I didn't catch that. Could you say it again?"]
+    assert d.welcome_back(after_silence).endswith("How did you test that?")
+    assert d.welcome_back(after_silence[1:]).endswith("Q1?")
+    d.begin_wrap_up()
+    assert "?" not in d.welcome_back(["How did you test that?"]) and "Goodbye" in d.unanswered_line()
+
+
+@pytest.mark.asyncio
+async def test_speech_without_a_transcript_is_measured():
+    from pipecat.frames.frames import VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame
+
+    from app.turns import TranscriptTurnStop
+
+    t = TranscriptTurnStop()
+    for start, stop in ((100.0, 102.0), (103.0, 104.5)):
+        await t.process_frame(VADUserStartedSpeakingFrame(start_secs=0.2, timestamp=start))
+        await t.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.2, timestamp=stop))
+    assert t.take_spoken_secs() == pytest.approx(3.5)
+    assert t.take_spoken_secs() == 0

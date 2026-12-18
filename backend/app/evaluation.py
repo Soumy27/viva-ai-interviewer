@@ -376,10 +376,12 @@ async def evaluate_session(session_id: str) -> None:
 
     async with SessionLocal() as db:
         ev = await db.get(Evaluation, session_id)
-        ev.status = "done" if result else "failed"
-        ev.result = result or {}
-        ev.model = used_model
-        ev.error = "" if result else error[:1000]
+        if result:
+            ev.status, ev.result, ev.model, ev.error = "done", result, used_model, ""
+        elif ev.result:  # "Score again" while every model is busy must not erase good scores
+            ev.status, ev.error = "done", f"Scoring again failed, so these are the earlier scores. {error}"[:1000]
+        else:
+            ev.status, ev.model, ev.error = "failed", used_model, error[:1000]
         ev.updated_at = utcnow()
         await db.commit()
 

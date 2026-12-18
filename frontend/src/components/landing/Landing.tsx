@@ -511,7 +511,7 @@ function LatencyFragment() {
 const RULES: { area: string; rule: string; where: string; value: string }[] = [
   { area: "Interview", rule: "Follow-up questions per topic, at most", where: "director.py", value: "2" },
   { area: "Interview", rule: "Move on when a topic runs past its time", where: "director.py", value: "1.25×" },
-  { area: "Interview", rule: "Target from the candidate's last word to the AI's first", where: "voice.py", value: "1.5 s" },
+  { area: "Interview", rule: "Target from the candidate's last word to the AI's first", where: "/ops", value: "1.5 s" },
   { area: "Scoring", rule: "Independent scoring samples per criterion", where: "evaluation.py", value: "2" },
   { area: "Scoring", rule: "Disagreement that sends a score to a person", where: "evaluation.py", value: "2 points" },
   { area: "Scoring", rule: "Match a cited quote needs to be kept", where: "evaluation.py", value: "85%" },
