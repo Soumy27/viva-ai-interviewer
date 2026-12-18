@@ -155,7 +155,7 @@ export default function ArchitecturePage() {
             <Arrow d="M500,128 L500,72" label="vague, and follow-ups left" lx={410} ly={104} />
             <Arrow d="M550,72 L550,128" />
             <Arrow d="M525,188 C525,262 295,262 295,190" accent label="next_topic: specific answer, 2 follow-ups used, or topic over time" lx={410} ly={276} />
-            <Arrow d="M612,158 L668,158" label="last topic or time up" lx={640} ly={148} />
+            <Arrow d="M612,158 L668,158" label="last topic or time up" lx={640} ly={118} />
             <Arrow d="M822,158 L858,158" />
           </Diagram>
           <Table
