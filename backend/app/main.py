@@ -24,6 +24,7 @@ from .db import (
     utcnow,
 )
 from .evaluation import schedule_evaluation
+from .llm_check import check_models
 from .planner import generate_plan, slug
 from .voice import last_seen_sweep, live_count, run_interview
 
@@ -94,7 +95,18 @@ class DecisionIn(BaseModel):
 # ---------------------------------------------------------------- health
 @app.get("/health")
 async def health():
-    return {"ok": True, "live_interviews": live_count()}
+    # Model names are not secret; this tells operators which backups are switched on.
+    return {
+        "ok": True,
+        "live_interviews": live_count(),
+        "llm_backup_groq": bool(settings.groq_api_key.strip()),
+    }
+
+
+@app.get("/api/ops/models", dependencies=[Depends(recruiter)])
+async def ops_models():
+    """Ping every model in the live and evaluation chains once (no retries)."""
+    return await check_models()
 
 
 # ---------------------------------------------------------------- recruiter
