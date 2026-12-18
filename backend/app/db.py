@@ -148,8 +148,10 @@ class Evaluation(Base):
 _settings = get_settings()
 engine = create_async_engine(
     _settings.db_url,
-    pool_pre_ping=True,
-    connect_args={"ssl": "require"} if _settings.db_needs_ssl else {},
+    pool_pre_ping=True,  # Neon suspends idle computes; reconnect instead of failing
+    pool_recycle=240,
+    # Neon's pooled endpoint (PgBouncer) cannot keep asyncpg's prepared-statement cache.
+    connect_args={"ssl": "require", "statement_cache_size": 0} if _settings.db_needs_ssl else {},
 )
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 

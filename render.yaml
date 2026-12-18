@@ -3,8 +3,9 @@ services:
   - type: web
     name: viva-api
     runtime: python
+    region: singapore        # next to Neon (ap-southeast-1) and close to Gnani's servers in India
     rootDir: backend
-    plan: starter            # free works for a demo but sleeps; WebSockets need the instance awake
+    plan: free               # sleeps after 15 idle minutes: open the site a minute before a demo
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws-ping-interval 20 --ws-ping-timeout 30
     healthCheckPath: /health
