@@ -11,6 +11,7 @@ so a refresh, dropped network or server redeploy resumes where it stopped.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import datetime, timezone
 
@@ -27,6 +28,7 @@ from pipecat.frames.frames import (
     Frame,
     LLMContextFrame,
     LLMRunFrame,
+    LLMTextFrame,
     OutputTransportMessageUrgentFrame,
 )
 from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
@@ -137,6 +139,30 @@ class StateSync(FrameProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, LLMContextFrame):
             self._refresh()
+        await self.push_frame(frame, direction)
+
+
+# A pause marker ("..." or "…"). One on its own is harmless; models occasionally emit a
+# long run of them (seen once with gpt-oss on Groq after a tool call), which the voice
+# would read out as noise and the transcript would show as junk.
+_PAUSE = r"(?:\.{2,}|…)"
+_PAUSE_ONLY = re.compile(rf"^(?:\s*{_PAUSE})+\s*$")
+_PAUSE_RUN = re.compile(rf"(?:\s*{_PAUSE}){{2,}}\s*")
+
+
+class SpeechCleaner(FrameProcessor):
+    """Drops runs of ellipses from the model's streamed text before it is spoken."""
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, LLMTextFrame):
+            if _PAUSE_ONLY.match(frame.text):
+                return  # never speak a bare pause token; a real sentence carries its own punctuation
+            cleaned = _PAUSE_RUN.sub(" ", frame.text)
+            if cleaned != frame.text:
+                if not cleaned.strip():
+                    return
+                frame.text = cleaned
         await self.push_frame(frame, direction)
 
 
@@ -320,6 +346,7 @@ async def run_interview(websocket: WebSocket, session_id: str, token: str) -> No
             aggregators.user(),
             StateSync(refresh_system_prompt),
             llm,
+            SpeechCleaner(),
             tts,
             transport.output(),
             aggregators.assistant(),
