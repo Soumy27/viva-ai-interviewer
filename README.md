@@ -2,8 +2,8 @@
 
 The hiring team sets up an interview around a role and its criteria, then shares a link. Candidates talk to an AI interviewer out loud. When an interview ends, the team gets scores in which every point quotes what the candidate actually said, and each quote has been checked against the transcript.
 
-- **Live app:** _add the Vercel URL_
-- **Architecture:** `/architecture` in the live app, with diagrams of the turn loop, the director, resilience, evaluation, operations and scaling
+- **Live app:** https://viva-ai-interviewer.vercel.app (backend: https://viva-api-03tq.onrender.com/health; it runs on Render's free plan, so the first request after a quiet spell takes about 50 seconds)
+- **Architecture:** https://viva-ai-interviewer.vercel.app/architecture, with diagrams of the turn loop, the director, resilience, evaluation, operations and scaling
 - **Demo video:** _add link_
 
 ## What it does
